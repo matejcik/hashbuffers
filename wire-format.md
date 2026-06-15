@@ -67,8 +67,7 @@ Depending on context, these may be interpreted as:
 - twos-complement signed integers `i8` `i16` `i32` `i64`
 - IEEE754 floats `f32` `f64`
 
-All values are stored in **little-endian** byte order, and their alignment
-requirement is their size.
+All values are stored in **little-endian** byte order.
 
 ### Tagged u16
 
@@ -92,9 +91,6 @@ A link is a 36-byte structure:
 - `u8 digest[32]` — 32-byte HMAC-SHA256 digest of the pointed-to child block
 - `u32 limit` — the exclusive upper bound index for the pointed-to content
 
-The alignment of a link structure is 4, because the alignment of `limit` is 4
-(and the 32-byte digest keeps that alignment).
-
 The `limit` denotes an upper bound (exclusive) of an index into the linked
 content. For a stand-alone link, this is identical to the length of the content.
 In a `LINKS` block, this is the length of content from the start of the `LINKS`
@@ -109,32 +105,33 @@ a certain kind of array.
 
 ### Alignment
 
-The wire format is designed to work in zero-copy mode (on little-endian
-platforms), that is, readers can directly interpret memory content as the
-appropriate value.
+The wire format is designed for zero-copy reading on little-endian platforms,
+so readers can interpret memory content directly.
 
-To make this possible, writers MUST ensure that all data in the block is
-properly aligned, that is:
+To make this work, writers MUST ensure that all data in a block is properly
+aligned, that is: every value in a block MUST be stored on an offset that is a
+multiple of its alignment requirement, relative to the block start.
 
-**Every value in a block MUST be stored at an offset that is a multiple of its
-alignment requirement**, relative to start of the block.
+Where required, writers have to insert padding bytes to achieve the required alignment.
 
-Notably, sub-blocks within a block MUST be aligned to their alignment
-requirement, which is **the maximum alignment of any values contained** inside
-it. This includes the `t16` header, so the minimum alignment of a block is 2.
+The format supports primitive values with alignments 1, 2, and 4.
 
-The writer is free to insert padding bytes to ensure the alignment.
 
-Only power-of-two alignments are supported.
+Every block, when placed in memory or when used as a sub-block, MUST have
+alignment 4. It is recommended that readers align every top-level block to the
+platform's `max_align_t`, to account for possible future expansions.
 
-A zero-copy reader can then place the block in memory so that the alignment
-holds for the target platform — that is, block start must be aligned to platform
-`max_align_t` (typically 8 or 16 bytes).
+#### A note on 8-byte primitives
 
-Reader SHOULD perform platform-appropriate alignment checks to ensure that a
-primitive value will be read out correctly; more specifically, it MUST NOT
-attempt to load values from unaligned addresses if there is a risk of reading
-out invalid value.
+8-byte primitives (`u64`, `i64`, `f64`) in this format are aligned to 4 rather
+than their natural 8. This means that on a strict-alignment platform, readers
+may need to explicitly split and combine loads or use `memcpy` for those
+primitives.
+
+In practice, all modern platforms handle 4-aligned 8-byte access correctly:
+x86_64 and aarch64 perform unaligned 8-byte loads natively, and 32-bit
+architectures load 64-bit values as two 32-bit halves which only require 4-byte
+alignment.
 
 ### Block header
 
@@ -186,42 +183,25 @@ A minimum valid size of a `TABLE` block is 4, to fit the `entry_count` field.
 - `type` 3 bits
 - `offset` 13 bits
 
-The alignment of a `TABLE` block is equal to the largest alignment of any of its
-entries, but at least 2.
-
 #### Entry types
 
 The following values are recognized for type tags of a table entry:
 
 - `0b000 NULL` - empty/absent entry
-- `0b001 DIRECTDATA` - bytestring on the heap
 - `0b010 DIRECT4` - raw 4-byte primitive value (int or float) on the heap
 - `0b011 DIRECT8` - raw 8-byte primitive value (int or float) on the heap
 - `0b100 INLINE` - integer value stored inline in the entry itself
 - `0b101 BLOCK` - sub-block on the heap
 - `0b110 LINK` - raw link on the heap
 
-Value `0b111` is reserved for future use.
+Values `0b001` and `0b111` are reserved for future use.
 
-All pointer-type entries (`DIRECTDATA`, `DIRECT4`, `DIRECT8`, `BLOCK`, `LINK`)
-share the following requirements on `offset`:
+All pointer-type entries (`DIRECT4`, `DIRECT8`, `BLOCK`, `LINK`) share the
+following requirements on `offset`:
 
-1. It MUST point _into the heap_, that is, _after_ the end of the entries list
-   and _before_ the end of the block.
-2. It MUST satisfy the alignment requirement of the target.
+1. It MUST be a multiple of 4
+2. It MUST lie strictly between the end of the entries list and the end of the block.
 3. Pointed-to data MUST fit on the heap, that is, `offset + size <= heap_end`.
-
-The size alignment requirements for entry types are shown in the following table:
-
-| Entry type   | Alignment                          | Size on the heap |
-| ------------ | ---------------------------------- | ---------------- |
-| `NULL`       | 0                                  | 0                |
-| `INLINE`     | 0                                  | 0                |
-| `DIRECTDATA` | 2                                  | 2 + `length`     |
-| `DIRECT4`    | 4                                  | 4                |
-| `DIRECT8`    | 8                                  | 8                |
-| `BLOCK`      | alignment of sub-block (minimum 2) | block size       |
-| `LINK`       | `LINK_ALIGN` (4)                   | `LINK_SIZE` (36) |
 
 ##### `0b000 NULL`
 
@@ -229,17 +209,6 @@ Empty entry. In struct context, represents a field whose value was not set.
 
 The `offset` of a `NULL` entry SHOULD be 0, but implementations are free to
 ignore non-zero values.
-
-##### `0b001 DIRECTDATA`
-
-Minimal version of a `DATA` sub-block. `offset` points to a `t16` header on the
-heap, with the following structure:
-
-* `align_power` 3 bits: power-of-two element alignment. The actual alignment is
-  `2 ^ align_power`. In version 1 of the format, this MUST be 0, i.e., alignment 1.
-* `length` 13 bits: length of the data.
-
-The header is followed by `length` bytes of raw data.
 
 ##### `0b010 DIRECT4` and `0b011 DIRECT8`
 
@@ -277,34 +246,25 @@ Upon receiving a `TABLE` block, the reader MUST perform these validation steps:
 
 For each entry, the following checks MUST be performed:
 
-1. The entry is not a reserved type (`0b111`).
-2. For `DIRECTDATA`, `DIRECT4`, `DIRECT8`, `BLOCK`, and `LINK`, check that
-   `heap_start <= offset < size`.
-3. For `DIRECTDATA`:
-  - `offset <= size - 2` (room for the t16 header)
-  - `offset % 2 == 0`
-  - Read the `t16` header at `offset`. Check that `align_power == 0`.
-  - Read `length` from the header's `number` field.
-  - Check that `offset + 2 + length <= size`.
-4. For `DIRECT4`:
-  - `offset <= size - 4`
-  - `offset % 4 == 0`
-5. For `DIRECT8`:
-  - `offset <= size - 8`
-  - `offset % 8 == 0`
-6. For `LINK`:
-  - `offset <= size - LINK_SIZE` (36 bytes)
-  - `offset % LINK_ALIGN == 0` (4 bytes)
-  - Then examine the link and check that its `limit != 0`.
-7. For `BLOCK`:
-  1. `offset <= size - 2`
-  2. `offset % BLOCK_ALIGN == 0` (2 bytes)
-  3. Read `block_size` from the header at `offset`. Check that `offset + block_size <= size`.
-  4. Determine the sub-block's alignment requirement and check that it is
-     properly aligned.
-  5. Validate the block at `offset` as a complete block.
+1. The entry is not a reserved type (`0b001` or `0b111`).
+2. For pointer-type entries (`DIRECT4`, `DIRECT8`, `BLOCK`, `LINK`):
+   `offset % 4 == 0`, `heap_start <= offset`, and `offset + entry_size <= size`,
+   where `entry_size` is taken from the table below.
+3. For `LINK`: the link's `limit` is not zero.
+4. For `BLOCK`: validate the sub-block at `offset` as a complete block.
 
 A block that fails any of these checks MUST be rejected.
+
+The sizes of each pointer-type entry on the heap are:
+
+| Entry type | Size on the heap |
+| ---------- | ---------------- |
+| `DIRECT4`  | 4                |
+| `DIRECT8`  | 8                |
+| `BLOCK`    | block size (*)   |
+| `LINK`     | `LINK_SIZE` (36) |
+
+(*) Block size must be read out from the sub-block's block header.
 
 ### `0b01 DATA`
 
@@ -315,49 +275,44 @@ Non-delimited array spanning the `size` of the block.
 The block header is followed by a `t16` element info field with the following
 structure:
 
-- `align_power` 3 bits: power-of-two element alignment. The actual alignment is
-  `2 ^ align_power`. For example, `align_power = 3` means alignment 8.
+- `align_power` 2 bits: power-of-two element alignment. The actual alignment is
+  `2 ^ align_power`:
+
+  | `align_power` | Alignment |
+  | ------------- | --------- |
+  | 0             | 1         |
+  | 1             | 2         |
+  | 2             | 4         |
+  | 3             | Reserved  |
+
+- `reserved` 1 bit: MUST be zero. Reserved for future use.
 - `elem_size` 13 bits: unpadded element size in bytes.
 
-`DATA` blocks represent arrays of fixed-size elements. Writers MUST add padding:
+`DATA` blocks represent arrays of fixed-size elements. Element data is packed
+directly after `elem_info`, starting at offset 4. Together, `align_power` and
+`elem_size` determine the per-element stride:
 
-* after the `elem_info` field, to achieve the required alignment for the first
-  element, and
-* after each element, if its size is not a multiple of its alignment.
+- `stride` is `elem_size` rounded up to a multiple of the
+  element alignment. Element `i` lives at offset `4 + i * stride`.
+- element count is `count = (size - 4) / stride`.
 
-This specifically means that padding after the last element (if any) is always
-included, in order to simplify reader implementation at the cost of wasted
-trailing padding bytes.
+The stride ensures every element sits at its required alignment (1, 2, or 4)
+relative to the block start. Trailing padding after the last element is always
+included, so the block size is always exactly `4 + count * stride`.
 
-To achieve that, the following values are defined:
-
-- array data starts at offset `start_offset = max(align, 4)`, to account for the
-  block header and the `elem_info` field
-- `padded_element_size` is the element size rounded up to the nearest multiple of
-  its alignment
-- element count is `count = (size - start_offset) / padded_element_size`
-
-An empty array is represented by a block where `count` is 0, that is, block size
-is equal to `start_offset`. For alignment of 4 or less, this is just the two
-`t16` headers; for larger alignments, padding up to `start_offset` MUST be
-included.
-
-A minimum valid size of a `DATA` block is 4, to fit both the block header and
-the `elem_info` field.
+An empty array is a block of size 4: just the two `t16` headers.
 
 Upon receiving a `DATA` block, a reader MUST perform these validation steps:
 
-1. Check that the block size is at least 4.
-2. Check that the block size is at least `start_offset`.
-3. Check that the data size (`size - start_offset`) is a multiple of
-   `padded_element_size`.
+1. Block size is at least 4.
+2. `align_power` is 0, 1, or 2.
+3. The `reserved` bit of `elem_info` is zero.
+4. `size - 4` is a multiple of `stride`.
 
 A schema-aware reader SHOULD additionally verify that the `elem_info` field
 matches the expected element size and alignment from the schema.
 
 A block that fails any of these checks MUST be rejected.
-
-The alignment of a `DATA` block is equal to element alignment, but at least 2.
 
 ### `0b10 SLOTS`
 
@@ -397,8 +352,6 @@ After the validation passes, it is safe to:
 * directly access `offset[0]` in order to calculate `offset_count`
 * calculate `element_count = offset_count - 1`
 * access any element `n` as `offset[n] .. offset[n+1]`
-
-The alignment of a `SLOTS` block is minimum block alignment, which is 2.
 
 ### `0b11 LINKS`
 
@@ -446,8 +399,6 @@ Upon receiving a `LINKS` block, the reader MUST check the following invariants:
 6. no `limit` is zero
 
 Blocks that fail any of these invariants MUST be rejected.
-
-The alignment of a `LINKS` block is 4.
 
 ## Arbitrary size arrays
 
@@ -650,9 +601,8 @@ are correctly aligned.
 
 When a custom fixed-size type is a direct member of a `TABLE`, it can be stored as:
 
-* `DIRECT4` if its size is exactly 4 and alignment is at most 4
-* `DIRECT8` if its size is exactly 8 and alignment is at most 8
-* `DIRECTDATA` if its alignment is 1
+* `DIRECT4` if its size is exactly 4
+* `DIRECT8` if its size is exactly 8
 * `BLOCK` embedding a `DATA` sub-block otherwise.
 
 When storing a fixed-size array as `DATA`, its `elem_size` is the element size,
@@ -681,9 +631,9 @@ For example, a `[3][4]u32` is stored as a flat `DATA` array of 12 `u32`
 elements. A reader expecting this shape MUST verify that the element count is 12.
 
 **Fixed-size arrays as elements:** A fixed-size array of fixed-size elements is
-itself considered a fixed-size type with size equal to `count * padded_element_size`
-and alignment equal to the element's alignment. As such, it may appear as an
-element of another (variable-size) array.
+itself considered a fixed-size type with size equal to `count * stride` and
+alignment equal to the element's alignment. As such, it may appear as an element
+of another (variable-size) array.
 
 When the innermost element is a primitive, the multi-dimensional flattening rule
 above applies: the outer array stores flat primitive data, and the application
@@ -701,18 +651,13 @@ of the string.
 
 Variable-size byte strings are stored as arrays of `u8` (see below).
 
-When a byte string is a direct member of a struct, it can be stored as
-`DIRECTDATA` on the TABLE heap (if it fits), or as an arbitrary-size `DATA`
-array.
+When a byte string is a direct member of a struct, it is stored as an
+arbitrary-size `DATA` array.
 
 ### Arrays
 
 Arrays are stored as variable-size on the wire. If a schema prescribes a fixed
 element count, the reader MUST verify that the actual count matches the schema.
-
-If the whole array fits into a single sub-block of a containing block, it can be
-stored as a `BLOCK`. Arrays of alignment-1 elements (byte strings) can
-alternatively be stored as `DIRECTDATA`, saving 2 bytes of overhead per entry.
 
 There are three possible representations of an array:
 
@@ -781,28 +726,26 @@ been serialized, so writers MUST serialize children (sub-structs, arrays) before
 the parent struct that contains them.
 
 The _encoded size_ of a field is the total number of bytes it occupies in a
-block: for a `DIRECT4`, 4 bytes; for a `DIRECT8`, 8 bytes; for a `DIRECTDATA`,
-2 bytes (t16 header) plus the data length; for a sub-block (sub-struct or inline
-array), the block size including its 2-byte block header; for a link, 36 bytes.
+block: for a `DIRECT4`, 4 bytes; for a `DIRECT8`, 8 bytes; for a sub-block
+(sub-struct or inline array), the block size including its 2-byte block header;
+for a link, 36 bytes.
 
 ### Struct Member Fitting
 
 When building a single-block `TABLE` for a struct, the writer must determine
 which members are stored inline, which are placed on the block's heap (`DIRECT4`,
-`DIRECT8`, `DIRECTDATA`, or `BLOCK`), and which are externalized as `LINK`s to
-other blocks.
+`DIRECT8`, or `BLOCK`), and which are externalized as `LINK`s to other blocks.
 
 The following rules apply:
 
-1. **Inline values:** Primitive integers that fit within 13 bits SHOULD be
-   stored as `INLINE`.
+1. **Inline values:** Primitive integers that fit within 13 bits MUST be stored
+   as `INLINE`.
 
 2. **Small values:** Any field (primitive, array, string, or sub-struct) whose
-   encoded size is no larger than the size of a Link (36 bytes) MUST NOT be
+   encoded size is no larger than the size of a link (36 bytes) MUST NOT be
    externalized as a `LINK`. It MUST be stored on the heap as `DIRECT4`,
-   `DIRECT8`, `DIRECTDATA`, or `BLOCK` (depending on the type), because the link
-   would be at least as large as the data it points to, while adding child block
-   overhead.
+   `DIRECT8`, or `BLOCK` (depending on the type), because the link would be at
+   least as large as the data it points to, while adding child block overhead.
 
 3. **Filling the remaining space:** For fields too large to be considered
    "small values" but not required to be linked, the writer must decide how to
@@ -817,46 +760,13 @@ The following rules apply:
    This algorithm maximizes the _number_ of inline fields, minimizing the total
    number of blocks.
 
-   *Note:* This heuristic does not account for alignment padding — a set of
-   small fields may require more padding than fewer larger fields. Writers
-   that need tighter packing MAY use alignment-aware size estimates, or solve
-   the knapsack with a dynamic programming approach, which is tractable given
-   typical field counts and the small block capacity.
-
-4. **Alignment packing:** When placing `DIRECTDATA`, `DIRECT4`, `DIRECT8`, or
-   `BLOCK` fields on the heap, writers SHOULD order them to minimize padding
-   bytes, using the following algorithm:
-   - Separate all heap-bound fields into groups based on their required
-     alignment.
-   - Keep track of the `current_offset` on the heap (which starts at `4 + 2 *
-     entry_count`).
-   - Loop while there are unallocated fields:
-     - Determine the available alignment at `current_offset`. For instance, if
-       `current_offset` is a multiple of 8, the available alignment is 8. If
-       `current_offset` is 12 (a multiple of 4 but not 8), the available
-       alignment is 4.
-     - Among the remaining fields, prefer the one with the highest alignment
-       requirement that fits the available alignment. Within the same alignment
-       class, prefer fields whose size is a multiple of their alignment
-       ("alignment-preserving" fields), since they do not degrade the offset
-       alignment for subsequent placements.
-     - If a suitable field is found, place it at `current_offset` and advance
-       by the field's size.
-     - If no remaining field fits without violating its alignment, add 1 byte
-       of padding and try again.
-
-The minimum alignment requirement of a TABLE heap entry is 2, implementations
-MAY use this fact to optimize alignment packing.
-
-Because alignment padding (step 4) affects total heap consumption, writers
-SHOULD account for padding when evaluating whether fields fit in step 3. No
-simple greedy rule is optimal in all cases, however. Space-conscious writers
-can, e.g., try all permutations of heap-bound fields (feasible for typical field
-counts) to find the best fit.
-
-A practical approach is to interleave steps 3 and 4: run the alignment packing
-algorithm on the candidate set of fields, and if the result exceeds the block
-size, drop the largest non-mandatory field and retry.
+4. **Heap layout:** Place heap entries sequentially starting at offset
+   `4 + 2 * entry_count`, padding to a 4-byte boundary before each entry.
+   `DIRECT4`, `DIRECT8`, and `LINK` have multiple-of-4 sizes and never require
+   inter-entry padding; only `BLOCK` entries with sub-block sizes that are not
+   multiples of 4 can. Padding overhead is bounded: at most 2 bytes before the
+   first entry (when `entry_count` is odd) and at most 3 bytes after each
+   `BLOCK` entry.
 
 ### Array Representation
 
@@ -890,10 +800,7 @@ straightforward algorithm SHOULD be used:
    2. Special case: if the encoded element is too big to embed into a table at
       all, set `elem` to a `LINK` to the block instead.
    3. Add `elem` into the current block.
-   4. If it does not fit, optimize block storage by alignment-packing (see
-      [Struct Member Fitting](#struct-member-fitting) step 4).
-   5. If it still does not fit, seal the current block, start a new one and
-      retry.
+   4. If it does not fit, seal the current block, start a new one and retry.
 3. If more than one `TABLE` block is produced, build a `LINKS` tree over them.
 
 This algorithm places all blocks inline that can be inlined, minimizing the
