@@ -267,14 +267,15 @@ def test_direct4_not_4_aligned():
         block.validate()
 
 
-def test_direct8_not_8_aligned():
-    """DIRECT8 entry must be 8-aligned."""
+def test_direct8_not_4_aligned():
+    """DIRECT8 entry must be 4-aligned (max alignment in the format is 4)."""
+    # heap_start = 4 + 2*1 = 6, which is not 4-aligned
     heap = b"\x00" * 16
     block = TableBlock.build(
-        [TableEntryRaw(TableEntryType.DIRECT8, 12)],
+        [TableEntryRaw(TableEntryType.DIRECT8, 6)],
         heap,
     )
-    with pytest.raises(ValueError, match="not 8-aligned"):
+    with pytest.raises(ValueError, match="not 4-aligned"):
         block.validate()
 
 
@@ -311,23 +312,21 @@ def test_table_block_link_limit_zero_rejected():
         [TableEntryRaw(TableEntryType.LINK, 8), TableEntryRaw(TableEntryType.NULL, 0)],
         link_data,
     )
-    with pytest.raises(ValueError, match="limit must not be 0"):
+    with pytest.raises(ValueError, match="out of bounds"):
         block.validate()
 
 
 def test_table_block_block_alignment():
-    """BLOCK entry offset must be 2-aligned."""
-    # Construct a block where the BLOCK entry has an odd offset
-    # heap_start = 4 + 2*1 = 6. Place padding byte + inner block at offset 7
+    """BLOCK entry offset must be 4-aligned."""
+    # heap_start = 4 + 2*1 = 6, which is not 4-aligned
     heap_start = TableBlock.heap_start(1)
     inner = DataBlock.build(b"x", elem_size=1, elem_align=1)
     inner_bytes = inner.encode()
-    heap = b"\x00" + inner_bytes  # padding byte shifts inner to offset 7
     block = TableBlock.build(
-        [TableEntryRaw(TableEntryType.BLOCK, heap_start + 1)],
-        heap,
+        [TableEntryRaw(TableEntryType.BLOCK, heap_start)],
+        inner_bytes,
     )
-    with pytest.raises(ValueError, match="not 2-aligned"):
+    with pytest.raises(ValueError, match="not 4-aligned"):
         block.validate()
 
 
@@ -392,8 +391,7 @@ class TestNullEntry:
         assert raw.type == TableEntryType.NULL
         assert raw.offset == 0
 
-    def test_alignment_and_size(self):
-        assert NULL_ENTRY.alignment() == 0
+    def test_size(self):
         assert NULL_ENTRY.size() == 0
 
     def test_encode(self):
@@ -427,9 +425,8 @@ class TestInlineIntEntry:
         assert raw.type == TableEntryType.INLINE
         assert raw.offset == 42
 
-    def test_alignment_and_size(self):
+    def test_size(self):
         entry = InlineIntEntry.from_int(0, signed=False)
-        assert entry.alignment() == 0
         assert entry.size() == 0
 
 
@@ -462,10 +459,6 @@ class TestDirectFixedEntry:
         raw = entry.to_entry_raw(8)
         assert raw.type == TableEntryType.DIRECT8
 
-    def test_alignment(self):
-        assert DirectFixedEntry(b"\x00" * 4).alignment() == 4
-        assert DirectFixedEntry(b"\x00" * 8).alignment() == 8
-
     def test_encode(self):
         entry = DirectFixedEntry(b"\x01\x02\x03\x04")
         assert entry.encode() == b"\x01\x02\x03\x04"
@@ -473,71 +466,6 @@ class TestDirectFixedEntry:
     def test_validate_out_of_bounds(self):
         block = TableBlock.build([TableEntryRaw(TableEntryType.DIRECT4, 200)], b"small")
         with pytest.raises(ValueError, match="out of bounds"):
-            block.validate()
-
-
-class TestDirectDataEntry:
-    def _build_table_with_directdata(self, data: bytes) -> TableBlock:
-        from hashbuffers.codec.table import DirectDataEntry
-
-        entry = DirectDataEntry(data)
-        heap = entry.encode()
-        # heap_start for 1 entry = 6
-        return TableBlock.build([TableEntryRaw(TableEntryType.DIRECTDATA, 6)], heap)
-
-    def test_roundtrip(self):
-        from hashbuffers.codec.table import DirectDataEntry
-
-        block = self._build_table_with_directdata(b"hello")
-        entry = block[0]
-        assert isinstance(entry, DirectDataEntry)
-        assert entry.data == b"hello"
-
-    def test_empty_data(self):
-        from hashbuffers.codec.table import DirectDataEntry
-
-        block = self._build_table_with_directdata(b"")
-        entry = block[0]
-        assert isinstance(entry, DirectDataEntry)
-        assert entry.data == b""
-
-    def test_alignment_and_size(self):
-        from hashbuffers.codec.table import DirectDataEntry
-
-        entry = DirectDataEntry(b"abc")
-        assert entry.alignment() == 2
-        assert entry.size() == 2 + 3  # header + data
-
-    def test_to_entry_raw(self):
-        from hashbuffers.codec.table import DirectDataEntry
-
-        entry = DirectDataEntry(b"x")
-        raw = entry.to_entry_raw(10)
-        assert raw.type == TableEntryType.DIRECTDATA
-        assert raw.offset == 10
-
-    def test_validate_out_of_bounds(self):
-        block = TableBlock.build(
-            [TableEntryRaw(TableEntryType.DIRECTDATA, 200)], b"small"
-        )
-        with pytest.raises(ValueError, match="out of bounds"):
-            block.validate()
-
-    def test_validate_bad_params(self):
-        """DIRECTDATA header with non-zero params is rejected."""
-        # Build a valid DIRECTDATA entry, then corrupt the header params
-        from hashbuffers.codec.table import DirectDataEntry
-
-        entry = DirectDataEntry(b"x")
-        heap = bytearray(entry.encode())
-        # Corrupt the params field (top 3 bits of first 2 bytes)
-        val = int.from_bytes(heap[0:2], "little")
-        val |= 0b001 << 13  # set params to 1
-        heap[0:2] = val.to_bytes(2, "little")
-        block = TableBlock.build(
-            [TableEntryRaw(TableEntryType.DIRECTDATA, 6)], bytes(heap)
-        )
-        with pytest.raises(ValueError, match="not zero"):
             block.validate()
 
 
@@ -557,9 +485,8 @@ class TestLinkEntry:
         assert entry.link.digest == b"\xaa" * 32
         assert entry.link.limit == 42
 
-    def test_alignment_and_size(self):
+    def test_size(self):
         entry = LinkEntry(Link(b"\x00" * 32, 1))
-        assert entry.alignment() == Link.ALIGNMENT
         assert entry.size() == Link.SIZE
 
     def test_to_entry_raw(self):
@@ -585,10 +512,9 @@ class TestBlockEntry:
         assert isinstance(entry, BlockEntry)
         assert isinstance(entry.block, DataBlock)
 
-    def test_alignment_and_size(self):
+    def test_size(self):
         inner = DataBlock.build(b"x", elem_size=1, elem_align=1)
         entry = BlockEntry(inner)
-        assert entry.alignment() == inner.alignment()
         assert entry.size() == inner.size
 
     def test_to_entry_raw(self):
@@ -644,12 +570,6 @@ class TestTableBlockSequenceProtocol:
         block = TableBlock.build([TableEntryRaw(TableEntryType.INLINE, 1)], b"")
         with pytest.raises(IndexError, match="Negative"):
             block[-1]
-
-    def test_alignment_from_entries(self):
-        """alignment() returns max alignment of all entries."""
-        # INLINE only → alignment 2 (minimum)
-        block = TableBlock.build([TableEntryRaw(TableEntryType.INLINE, 1)], b"")
-        assert block.alignment() == 2
 
     def test_heap_data_out_of_bounds(self):
         block = TableBlock.build([TableEntryRaw(TableEntryType.NULL, 0)], b"")

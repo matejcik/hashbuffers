@@ -129,20 +129,6 @@ def _format_vtable_entry(
         case TableEntryType.DIRECT8:
             data = _heap_slice(heap, entry.offset, heap_start, 8)
             return f"DIRECT8 offset={entry.offset} data={data.hex()}"
-        case TableEntryType.DIRECTDATA:
-            try:
-                hdr = _heap_slice(heap, entry.offset, heap_start, 2)
-                t16 = Tagged16.decode(hdr)
-                length = t16.number
-                align_power = t16.parameters
-                payload = _heap_slice(heap, entry.offset + 2, heap_start, length)
-                return (
-                    f"DIRECTDATA offset={entry.offset} "
-                    f"align_power={align_power} length={length} "
-                    f"data={_hex(payload)}"
-                )
-            except Exception:
-                return f"DIRECTDATA offset={entry.offset}"
         case TableEntryType.BLOCK:
             return f"BLOCK offset={entry.offset}"
         case TableEntryType.LINK:

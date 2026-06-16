@@ -60,12 +60,18 @@ def test_data_block_exceeds_max_size():
         DataBlock.build(data, elem_size=1, elem_align=1).encode()
 
 
-def test_data_block_padding_align_8():
-    """align=8 produces 4 bytes of padding between elem_info and data."""
+def test_data_block_rejects_align_8():
+    """Format max element alignment is 4; align=8 must be rejected."""
+    with pytest.raises(ValueError, match="alignment"):
+        DataBlock.build(b"A" * 8, elem_size=8, elem_align=8).validate()
+
+
+def test_data_block_8byte_elem_with_align4():
+    """8-byte elements use alignment 4 in this format."""
     payload = b"ABCDEFGH"
-    block = DataBlock.build(payload, elem_size=8, elem_align=8)
-    # block_header(2) + elem_info(2) + padding(4) + payload(8) = 16
-    assert block.size == 16
+    block = DataBlock.build(payload, elem_size=8, elem_align=4)
+    # block_header(2) + elem_info(2) + payload(8) = 12
+    assert block.size == 12
     decoded = DataBlock.decode(block.encode())
     assert bytes(decoded.get_data()) == payload
 
@@ -87,7 +93,7 @@ def test_decode_rejects_trailing_data():
 def test_zero_length_array_as_empty_data_block():
     """Spec: zero-length arrays can use an empty DATA block."""
     empty = DataBlock.build(b"", elem_size=4, elem_align=4)
-    assert empty.size == 4  # block_header(2) + elem_info(2), no padding needed
+    assert empty.size == 4  # block_header(2) + elem_info(2)
     roundtrip = DataBlock.decode(empty.encode())
     assert roundtrip.element_count() == 0
     assert list(roundtrip) == []
@@ -100,14 +106,6 @@ def test_elem_info_roundtrip():
     assert decoded.elem_size == 4
     assert decoded.elem_align == 4
     assert decoded.element_count() == 3
-
-
-def test_alignment_method():
-    """alignment() returns max(elem_align, 2)."""
-    assert DataBlock.build(b"", elem_size=1, elem_align=1).alignment() == 2
-    assert DataBlock.build(b"", elem_size=2, elem_align=2).alignment() == 2
-    assert DataBlock.build(b"", elem_size=4, elem_align=4).alignment() == 4
-    assert DataBlock.build(b"", elem_size=8, elem_align=8).alignment() == 8
 
 
 def test_build_rejects_zero_elem_size():
@@ -132,7 +130,15 @@ def test_validate_rejects_bad_alignment():
     """validate() rejects non-power-of-two alignment."""
     block = DataBlock(DataBlock.BLOCK_TYPE, 0, b"\x00\x00\x00", 3, 3)
     block.size = block.compute_size()
-    with pytest.raises(ValueError, match="power of two"):
+    with pytest.raises(ValueError, match="alignment"):
+        block.validate()
+
+
+def test_validate_rejects_align_greater_than_4():
+    """validate() rejects element alignment > 4."""
+    block = DataBlock(DataBlock.BLOCK_TYPE, 0, b"\x00" * 8, 8, 8)
+    block.size = block.compute_size()
+    with pytest.raises(ValueError, match="alignment"):
         block.validate()
 
 

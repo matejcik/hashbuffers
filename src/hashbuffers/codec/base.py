@@ -77,10 +77,6 @@ class Block(abc.ABC, t.Sequence[T]):
         raise NotImplementedError
 
     @abc.abstractmethod
-    def alignment(self) -> int:
-        raise NotImplementedError
-
-    @abc.abstractmethod
     def element_count(self) -> int:
         raise NotImplementedError
 

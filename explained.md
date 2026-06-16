@@ -92,8 +92,6 @@ of variable-size data.
 Each entry is a `t16` with a type tag and an offset:
 
 - **NULL** — empty / missing field
-- **DIRECTDATA** — offset points to a small bytestring on the heap (a `t16`
-  header + raw bytes); saves 2 bytes vs. a full DATA sub-block
 - **DIRECT4 / DIRECT8** — offset points to a raw 4- or 8-byte value on the heap
 - **INLINE** — a small integer (≤13 bits) stored right in the entry itself
 - **BLOCK** — offset points to a nested sub-block (with its own header)
@@ -152,10 +150,9 @@ don't have to be consecutive; gaps become NULL entries. ([Structs])
 
 Fields can be stored as:
 - **INLINE** — small integers (≤13 bits)
-- **DIRECTDATA** — short byte strings and alignment-1 composites
 - **DIRECT4 / DIRECT8** — 4- or 8-byte values (primitives or composites)
-- **BLOCK** — nested sub-blocks (sub-structs, inline arrays, or custom
-  composites that don't fit a DIRECT slot)
+- **BLOCK** — nested sub-blocks (sub-structs, inline arrays, byte strings,
+  or custom composites that don't fit a DIRECT slot)
 - **LINK** — anything too big to fit in this block
 
 Tables are allowed to be longer or shorter than the schema expects — extra
@@ -203,7 +200,8 @@ matches what the parent's limits claim. ([Traversal])
 - **Text string**: a variable-size array of `u8`, interpreted as UTF-8.
   Not null-terminated.
 - **Byte string**: same as text, without the UTF-8 interpretation. When a
-  direct member of a struct, short byte strings can be stored as DIRECTDATA.
+  direct member of a struct, byte strings are stored as a `BLOCK` containing a
+  `DATA` sub-block (or as a `LINK` to one if too large to embed).
 
 ([Integer-like types]), ([String types])
 
@@ -223,10 +221,9 @@ stored as a flat DATA array of 12 `u32`s, and the reader reshapes.
 
 Implementations can define fixed-size composite types (tuples, packed structs,
 fixed-size arrays) with explicit size and alignment. The storage depends on
-size and alignment:
-- **DIRECT4** — exactly 4 bytes, alignment ≤ 4
-- **DIRECT8** — exactly 8 bytes, alignment ≤ 8
-- **DIRECTDATA** — alignment 1 (any size that fits)
+size:
+- **DIRECT4** — exactly 4 bytes
+- **DIRECT8** — exactly 8 bytes
 - **BLOCK** embedding a DATA sub-block — everything else
 
 There is no general-purpose "direct" slot for arbitrary-size, higher-alignment
@@ -260,7 +257,7 @@ struct Image {
     width  @0 : u32,
     height @1 : u32,
     pixels @2 : [u8],              # variable-size byte array → DATA
-    hash   @3 : [u8; 32],          # fixed-size 32-byte array → DIRECTDATA or BLOCK
+    hash   @3 : [u8; 32],          # fixed-size 32-byte array → BLOCK (DATA sub-block)
 }
 
 struct Document {

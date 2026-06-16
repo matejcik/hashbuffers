@@ -58,9 +58,6 @@ class SlotsBlock(Block):
         w.write(self.heap)
         return w.getvalue()
 
-    def alignment(self) -> int:
-        return 2
-
     def validate(self) -> None:
         super().validate()
         if self.size < 4:

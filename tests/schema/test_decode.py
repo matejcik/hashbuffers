@@ -68,7 +68,11 @@ class TestDecodeErrors:
     def test_slots_where_data_expected(self, store):
         """A SLOTS block where a DATA array is expected should fail."""
         slots = SlotsBlock.build_slots([b"wrong"]).encode()
-        vtable = [TableEntryRaw(TableEntryType.BLOCK, 6)]
+        # Two vtable entries → heap starts at 8 (4-aligned). Place BLOCK at 8.
+        vtable = [
+            TableEntryRaw(TableEntryType.BLOCK, 8),
+            TableEntryRaw(TableEntryType.NULL, 0),
+        ]
         table = TableBlock.build(vtable, slots)
         encoded = table.encode()
         with pytest.raises(ValueError, match="Expected DATA leaf"):

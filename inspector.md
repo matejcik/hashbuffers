@@ -86,11 +86,10 @@ The inspector displays vtable entries according to their type:
 | `INLINE` | `INLINE value=N` (shows signed interpretation if different) |
 | `DIRECT4` | `DIRECT4 offset=N data=HHHHHHHH` |
 | `DIRECT8` | `DIRECT8 offset=N data=HHHHHHHHHHHHHHHH` |
-| `DIRECTDATA` | `DIRECTDATA offset=N align_power=P length=L data=...` |
 | `BLOCK` | `BLOCK offset=N` (sub-block shown recursively below) |
 | `LINK` | `LINK offset=N digest=...  limit=N` |
 
-Unknown entry types (e.g., reserved `0b111`) display as `UNKNOWN(type=N) offset=M`.
+Reserved entry types (`0b001`, `0b111`) cause vtable decoding to fail.
 
 ## DATA blocks
 

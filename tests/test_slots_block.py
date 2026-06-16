@@ -149,9 +149,3 @@ def test_get_entries():
     items = [b"alpha", b"beta", b"gamma"]
     block = SlotsBlock.build_slots(items)
     assert block.get_entries() == items
-
-
-def test_alignment():
-    """alignment() returns 2."""
-    block = SlotsBlock.build_slots([b"x"])
-    assert block.alignment() == 2

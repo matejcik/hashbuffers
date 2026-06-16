@@ -4,6 +4,12 @@ from dataclasses import dataclass
 from ..util import align_up, pack_flat_array, unpack_flat_array
 from .base import Block, BlockType, Tagged16
 
+# elem_info layout: 2 bits align_power | 1 bit reserved | 13 bits elem_size
+ALIGN_POWER_MASK = 0b011
+RESERVED_MASK = 0b100
+MAX_ALIGN_POWER = 2
+MAX_ELEM_ALIGN = 1 << MAX_ALIGN_POWER  # 4
+
 
 @dataclass
 class DataBlock(Block[bytes]):
@@ -12,10 +18,6 @@ class DataBlock(Block[bytes]):
     elem_align: int
 
     BLOCK_TYPE = BlockType.DATA
-
-    @property
-    def start_offset(self) -> int:
-        return max(self.elem_align, 4)
 
     @classmethod
     def build(cls, data: bytes, *, elem_size: int, elem_align: int = 1) -> t.Self:
@@ -26,7 +28,7 @@ class DataBlock(Block[bytes]):
         return new
 
     def compute_size(self) -> int:
-        return self.start_offset + len(self.data)
+        return 4 + len(self.data)
 
     @classmethod
     def build_array(cls, data: t.Sequence[bytes], *, align: int = 1) -> t.Self:
@@ -49,50 +51,45 @@ class DataBlock(Block[bytes]):
     def element_count(self) -> int:
         return len(self.data) // align_up(self.elem_size, self.elem_align)
 
-    def alignment(self) -> int:
-        return max(self.elem_align, 2)
-
     def validate(self) -> None:
         super().validate()
         if self.size < 4:
             raise ValueError("DATA block must be at least 4 bytes")
-        if self.elem_align < 1 or self.elem_align.bit_count() != 1:
+        if (
+            self.elem_align < 1
+            or self.elem_align.bit_count() != 1
+            or self.elem_align > MAX_ELEM_ALIGN
+        ):
             raise ValueError(
-                f"Invalid element alignment: {self.elem_align} (not a power of two)"
+                f"Invalid element alignment: {self.elem_align} " f"(must be 1, 2, or 4)"
             )
         if self.elem_size <= 0:
             raise ValueError("Element size must be positive")
-        padded_elem_size = align_up(self.elem_size, self.elem_align)
-        if len(self.data) % padded_elem_size != 0:
+        stride = align_up(self.elem_size, self.elem_align)
+        if len(self.data) % stride != 0:
             raise ValueError(
-                f"Data length {len(self.data)} is not a multiple of "
-                f"padded element size {padded_elem_size}"
+                f"Data length {len(self.data)} is not a multiple of stride {stride}"
             )
 
     def _encode_without_validation(self) -> bytes:
         w = self._start_encode()
-        # encode elem_info t16: align_power (3 bits) + elem_size (13 bits)
+        # encode elem_info t16: 2 bits align_power | 1 bit reserved (0) | 13 bits elem_size
         align_power = self.elem_align.bit_length() - 1
         w.write(Tagged16(align_power, self.elem_size).encode())
-        # padding between headers and data
-        pad_size = self.start_offset - 4
-        w.write(b"\x00" * pad_size)
         w.write(self.data)
         return w.getvalue()
 
     @classmethod
     def _decode_without_validation(cls, data: bytes) -> t.Self:
         r, size = cls._start_decode(data)
-        # decode elem_info t16
         elem_info = Tagged16.decode(r.read_exact(2))
-        align_power = elem_info.parameters
+        if elem_info.parameters & RESERVED_MASK:
+            raise ValueError("Reserved bit in elem_info is set")
+        align_power = elem_info.parameters & ALIGN_POWER_MASK
+        if align_power > MAX_ALIGN_POWER:
+            raise ValueError(f"align_power {align_power} out of range")
         elem_size = elem_info.number
         elem_align = 1 << align_power
-        # skip padding
-        start_offset = max(elem_align, 4)
-        pad_size = start_offset - 4
-        r.read_exact(pad_size)  # skip padding
-        # read array data
         array_data = r.read_until(size)
         r.done()
         return cls(cls.BLOCK_TYPE, size, array_data, elem_size, elem_align)

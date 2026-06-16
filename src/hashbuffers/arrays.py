@@ -391,8 +391,7 @@ def build_data_array(
         return DataBlock.build(b"", elem_size=elem_size, elem_align=elem_align)
 
     padded = align_up(elem_size, elem_align)
-    start_offset = max(elem_align, 4)
-    max_elems_per_block = (SIZE_MAX - start_offset) // padded
+    max_elems_per_block = (SIZE_MAX - 4) // padded
 
     if max_elems_per_block == 0:
         raise ValueError(

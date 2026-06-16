@@ -13,9 +13,9 @@ def pack_flat_array(elements: t.Sequence[bytes], elem_align: int) -> bytes:
     elem_size = len(elements[0])
     if not all(len(elem) == elem_size for elem in elements):
         raise ValueError("All elements must have the same length")
-    padded_elem_size = align_up(elem_size, elem_align)
+    stride = align_up(elem_size, elem_align)
 
-    padding_size = padded_elem_size - elem_size
+    padding_size = stride - elem_size
     elem_padding = b"\x00" * padding_size
     return b"".join(elem + elem_padding for elem in elements)
 
@@ -26,12 +26,10 @@ ByteType = t.TypeVar("ByteType", bytes, bytearray, memoryview)
 def unpack_flat_array(
     data: ByteType, elem_size: int, elem_align: int
 ) -> t.Iterator[ByteType]:
-    padded_elem_size = align_up(elem_size, elem_align)
-    if len(data) % padded_elem_size != 0:
-        raise ValueError(
-            f"Data length {len(data)} is not divisible by padded element size {padded_elem_size}"
-        )
-    for i in range(0, len(data), padded_elem_size):
+    stride = align_up(elem_size, elem_align)
+    if len(data) % stride != 0:
+        raise ValueError(f"Data length {len(data)} is not divisible by stride {stride}")
+    for i in range(0, len(data), stride):
         yield data[i : i + elem_size]
 
 

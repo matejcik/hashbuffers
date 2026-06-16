@@ -11,7 +11,6 @@ class Link:
     limit: int
 
     SIZE: t.ClassVar[int] = 36
-    ALIGNMENT: t.ClassVar[int] = 4
 
     @classmethod
     def decode(cls, data: bytes) -> t.Self:
@@ -30,6 +29,11 @@ class Link:
         w.write_uint(size=4, value=self.limit)
         return w.getvalue()
 
+    def validate(self) -> None:
+        if len(self.digest) != 32:
+            raise ValueError("Invalid digest length")
+        check_bounds(self.limit, 1, 0xFFFF_FFFF)
+
 
 DEPTH_MAX = 4
 
@@ -45,9 +49,6 @@ class LinksBlock(Block[Link]):
 
     LINKS_MAX: t.ClassVar[int] = (SIZE_MAX - 4) // Link.SIZE
     LINKS_MIN: t.ClassVar[int] = 2
-
-    def alignment(self) -> int:
-        return 4
 
     def element_count(self) -> int:
         return self.links[-1].limit

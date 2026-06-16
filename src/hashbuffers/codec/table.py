@@ -12,7 +12,6 @@ from .links import Link
 
 class TableEntryType(IntEnum):
     NULL = 0b000
-    DIRECTDATA = 0b001
     DIRECT4 = 0b010
     DIRECT8 = 0b011
     INLINE = 0b100
@@ -43,10 +42,6 @@ class TableEntry(abc.ABC):
         if hasattr(cls, "TYPES"):
             for type in cls.TYPES:
                 cls.TYPE_MAP[type] = cls
-
-    @abc.abstractmethod
-    def alignment(self) -> int:
-        raise NotImplementedError
 
     @abc.abstractmethod
     def size(self) -> int:
@@ -83,9 +78,6 @@ class IntValue(abc.ABC):
 
 
 class InlineEntryBase(TableEntry):
-    def alignment(self) -> int:
-        return 0
-
     def size(self) -> int:
         return 0
 
@@ -161,9 +153,6 @@ class DirectFixedEntry(TableEntry, IntValue):
         if len(self.data) not in self.DIRECT_SIZES.values():
             raise ValueError(f"Invalid data size: {len(self.data)} (must be 4 or 8)")
 
-    def alignment(self) -> int:
-        return len(self.data)
-
     def size(self) -> int:
         return len(self.data)
 
@@ -184,7 +173,7 @@ class DirectFixedEntry(TableEntry, IntValue):
     @classmethod
     def validate(cls, table: TableBlock, entry_raw: TableEntryRaw) -> None:
         size = cls.size_of(entry_raw)
-        table._check_bounds_and_align(entry_raw.offset, size, size)
+        table._check_bounds(entry_raw.offset, size)
 
     @classmethod
     def from_table(cls, table: TableBlock, entry_raw: TableEntryRaw) -> t.Self:
@@ -212,57 +201,10 @@ class DirectFixedEntry(TableEntry, IntValue):
 
 
 @dataclass
-class DirectDataEntry(TableEntry):
-    data: bytes
-
-    TYPES = (TableEntryType.DIRECTDATA,)
-
-    def alignment(self) -> int:
-        return 2
-
-    def size(self) -> int:
-        return 2 + len(self.data)
-
-    def to_entry_raw(self, offset: int) -> TableEntryRaw:
-        return TableEntryRaw(TableEntryType.DIRECTDATA, offset)
-
-    @classmethod
-    def from_table(cls, table: TableBlock, entry_raw: TableEntryRaw) -> t.Self:
-        assert entry_raw.type == TableEntryType.DIRECTDATA
-        header_data = table.get_heap_data(entry_raw.offset, 2)
-        header = Tagged16.decode(bytes(header_data))
-        if header.parameters != 0:
-            raise ValueError(
-                f"DIRECTDATA header params {header.parameters} are not zero"
-            )
-        data = table.get_heap_data(entry_raw.offset + 2, header.number)
-        return cls(bytes(data))
-
-    @classmethod
-    def validate(cls, table: TableBlock, entry_raw: TableEntryRaw) -> None:
-        assert entry_raw.type == TableEntryType.DIRECTDATA
-        table._check_bounds_and_align(entry_raw.offset, 2, 2)
-        header_data = table.get_heap_data(entry_raw.offset, 2)
-        header = Tagged16.decode(bytes(header_data))
-        if header.parameters != 0:
-            raise ValueError(
-                f"DIRECTDATA header params {header.parameters} are not zero"
-            )
-        table._check_bounds_and_align(entry_raw.offset + 2, header.number, 1)
-
-    def encode(self) -> bytes:
-        header = Tagged16(0, len(self.data)).encode()
-        return header + self.data
-
-
-@dataclass
 class LinkEntry(TableEntry):
     link: Link
 
     TYPES = (TableEntryType.LINK,)
-
-    def alignment(self) -> int:
-        return Link.ALIGNMENT
 
     def size(self) -> int:
         return Link.SIZE
@@ -279,10 +221,9 @@ class LinkEntry(TableEntry):
     @classmethod
     def validate(cls, table: TableBlock, entry_raw: TableEntryRaw) -> None:
         assert entry_raw.type == TableEntryType.LINK
-        table._check_bounds_and_align(entry_raw.offset, Link.SIZE, Link.ALIGNMENT)
+        table._check_bounds(entry_raw.offset, Link.SIZE)
         link = cls.from_table(table, entry_raw)
-        if link.link.limit == 0:
-            raise ValueError("Link limit must not be 0")
+        link.link.validate()
 
     def encode(self) -> bytes:
         return self.link.encode()
@@ -293,9 +234,6 @@ class BlockEntry(TableEntry):
     block: Block
 
     TYPES = (TableEntryType.BLOCK,)
-
-    def alignment(self) -> int:
-        return self.block.alignment()
 
     def size(self) -> int:
         return self.block.size
@@ -314,11 +252,10 @@ class BlockEntry(TableEntry):
     @classmethod
     def validate(cls, table: TableBlock, entry_raw: TableEntryRaw) -> None:
         assert entry_raw.type == TableEntryType.BLOCK
-        table._check_bounds_and_align(entry_raw.offset, 2, 2)
+        table._check_bounds(entry_raw.offset, 2)
         sub_block = cls.from_table(table, entry_raw)
-        table._check_bounds_and_align(
-            entry_raw.offset, sub_block.size(), sub_block.alignment()
-        )
+        table._check_bounds(entry_raw.offset, sub_block.size())
+        sub_block.block.validate()
 
     def encode(self) -> bytes:
         return self.block.encode()
@@ -336,6 +273,7 @@ class TableBlock(Block):
 
     # block header + vtable header + one entry = 6 bytes overhead
     HEAP_MAX_SIZE: t.ClassVar[int] = SIZE_MAX - 6
+    ENTRY_ALIGNMENT: t.ClassVar[int] = 4
 
     def compute_size(self) -> int:
         return self.heap_start(len(self.vtable)) + len(self.heap)
@@ -371,14 +309,16 @@ class TableBlock(Block):
         w.write(self.heap)
         return w.getvalue()
 
-    def _check_bounds_and_align(self, offset: int, length: int, align: int) -> None:
+    def _check_bounds(self, offset: int, length: int) -> None:
         heap_start = self.heap_start(len(self.vtable))
         start_offset = offset
         end_offset = start_offset + length
         if not heap_start <= start_offset <= end_offset <= self.size:
             raise ValueError("Heap read out of bounds")
-        if start_offset % align != 0:
-            raise ValueError(f"Offset {start_offset} is not {align}-aligned")
+        if start_offset % self.ENTRY_ALIGNMENT != 0:
+            raise ValueError(
+                f"Offset {start_offset} is not {self.ENTRY_ALIGNMENT}-aligned"
+            )
 
     def get_entry(self, index: int) -> TableEntry:
         if index < 0:
@@ -402,15 +342,6 @@ class TableBlock(Block):
             )
         for entry in self.vtable:
             TableEntry.TYPE_MAP[entry.type].validate(self, entry)
-
-    def alignment(self) -> int:
-        """Compute alignment requirement from vtable entries (spec algorithm)."""
-        max_align = 2
-        for entry in self.vtable:
-            cls = TableEntry.TYPE_MAP[entry.type]
-            val = cls.from_table(self, entry)
-            max_align = max(max_align, val.alignment())
-        return max_align
 
     @classmethod
     def _decode_without_validation(cls, data: bytes) -> t.Self:

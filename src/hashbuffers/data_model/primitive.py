@@ -17,7 +17,7 @@ class PrimitiveInt(FixedFieldType[int]):
         return self.size
 
     def get_alignment(self) -> int:
-        return self.size
+        return min(self.size, 4)
 
     def encode_bytes(self, value: int) -> bytes:
         return value.to_bytes(self.size, "little", signed=self.signed)
@@ -47,7 +47,7 @@ class PrimitiveFloat(FixedFieldType[float]):
         return self.size
 
     def get_alignment(self) -> int:
-        return self.size
+        return min(self.size, 4)
 
     @property
     def format(self) -> str:

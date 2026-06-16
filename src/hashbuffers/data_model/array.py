@@ -13,7 +13,7 @@ from ..arrays import (
     build_table_array,
 )
 from ..codec import SIZE_MAX, Block, DataBlock
-from ..codec.table import BlockEntry, DirectDataEntry, TableEntry
+from ..codec.table import BlockEntry, TableEntry
 from ..store import BlockStore
 from ..util import align_up, pack_flat_array, unpack_flat_array
 from .adapter import AdapterCodec
@@ -28,8 +28,8 @@ class FixedArrayType(FixedFieldType[t.Sequence[T]]):
 
     def __init__(self, element_type: FixedFieldType[T], count: int) -> None:
         padded_size = align_up(element_type.get_size(), element_type.get_alignment())
-        start_offset = max(element_type.get_alignment(), 4)
-        if not 0 <= (count * padded_size) <= (SIZE_MAX - start_offset):
+        # DATA block: 4-byte header (t16 block_header + t16 elem_info) + data
+        if not 0 <= (count * padded_size) <= (SIZE_MAX - 4):
             raise ValueError(f"Array size {count * padded_size} is too large")
 
         self.element_type = element_type
@@ -59,8 +59,6 @@ class FixedArrayType(FixedFieldType[t.Sequence[T]]):
 
     def encode(self, value: t.Sequence[T], store: BlockStore) -> TableEntry:
         encoded = self.encode_bytes(value)
-        if self.get_alignment() == 1 and 2 + len(encoded) <= SIZE_MAX:
-            return DirectDataEntry(encoded)
         data_block = DataBlock.build(
             encoded,
             elem_size=self.element_type.get_size(),
@@ -83,8 +81,6 @@ class FixedArrayType(FixedFieldType[t.Sequence[T]]):
             )
 
     def decode(self, entry: TableEntry, store: BlockStore) -> t.Sequence[T]:
-        if isinstance(entry, DirectDataEntry):
-            return self.decode_bytes(entry.data)
         block = resolve_entry_to_block(entry, store, expected_limit=self.count)
         if not isinstance(block, DataBlock):
             raise ValueError(f"Expected DATA block, got {type(block)}")
@@ -95,16 +91,10 @@ class FixedArrayType(FixedFieldType[t.Sequence[T]]):
 
 class BytestringType(FieldType[bytes]):
     def encode(self, value: bytes, store: BlockStore) -> TableEntry:
-        # DIRECTDATA header is 2 bytes, so max payload is SIZE_MAX - 2
-        # but also need to fit on heap, so fitting will outlink if needed
-        if 2 + len(value) <= SIZE_MAX:
-            return DirectDataEntry(value)
         block = build_bytestring_tree(value, store)
         return BlockEntry(block)
 
     def decode(self, entry: TableEntry, store: BlockStore) -> bytes:
-        if isinstance(entry, DirectDataEntry):
-            return entry.data
         block = resolve_entry_to_block(entry, store)
         return BytestringTree(block, store).to_bytes()
 
