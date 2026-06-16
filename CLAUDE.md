@@ -70,6 +70,8 @@ The module → test mapping:
 | `schema.py` | `tests/schema/`, `tests/test_schema_coverage.py` |
 | `schema_json.py` | `tests/test_schema_json.py` |
 | `store.py` | `tests/test_store.py` |
+| `inspector.py` | `tests/test_inspector.py` |
+| `__main__.py` | `tests/test_main.py` |
 | `trezorproto.py` | `tests/test_trezorproto.py` |
 | `util.py` | `tests/test_util.py` |
 

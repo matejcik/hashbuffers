@@ -30,7 +30,7 @@ Core binary format. Block types as an enum (`TABLE=0, DATA=1, SLOTS=2, LINKS=3`)
 - `Link` — 36 bytes: 32-byte digest + u32 limit
 
 ### `src/hashbuffers/fitting.py`
-Table packing algorithm. `Table.fit()` tries `alignment_pack()` (place each entry at the next 4-aligned offset), outlinking largest blocks if they don't fit. Entry types: `InlineIntEntry` (≤13-bit values), `DirectFixedEntry` (4 or 8 bytes on heap), `BlockEntry` (embedded sub-block), `LinkEntry` (36-byte link), `NullEntry`.
+Table packing algorithm. `fits()` checks sequential 4-aligned heap layout; `Table.fit()` outlinks largest blocks when full; `Table.build()` packs entries in table order. Entry types: `InlineIntEntry` (≤13-bit values), `DirectFixedEntry` (4 or 8 bytes on heap), `BlockEntry` (embedded sub-block), `LinkEntry` (36-byte link), `NullEntry`.
 
 ### `src/hashbuffers/arrays.py`
 **Read side**: `LinkTree` navigates LINKS blocks via binary search. `DataArray`, `BytestringArray`, `TableArray` extend `TreeArray` (implements `Sequence[T]`). `BytestringTree` handles single large bytestrings split across blocks.
@@ -53,6 +53,12 @@ Dump/load schema as JSON. `dump_schema(root_cls)` walks `HashBuffer` hierarchy. 
 ### `src/hashbuffers/store.py`
 Simple `BlockStore(key)`: `store(block) → digest`, `fetch(digest) → Block`. HMAC-SHA256 with caller-provided key. In-memory dict backend.
 
+### `src/hashbuffers/inspector.py`
+Block inspector: `inspect_block()`, `inspect_and_format()`. Fault-tolerant decoding with human-readable text or JSON output. Used by the CLI.
+
+### `src/hashbuffers/__main__.py`
+CLI entry point (`hashbuffers` script). Decodes hex/base64 args or stdin, calls `inspect_and_format()`.
+
 ### `src/hashbuffers/trezorproto.py`
 Converts trezorlib `protobuf.MessageType` ↔ hashbuffers. Maps protobuf field tags to vtable indices (tag-1). Type mapping: uint32→U32, sint32→I32, enum→EnumType(U16), message→recursive.
 
@@ -70,6 +76,8 @@ Converts trezorlib `protobuf.MessageType` ↔ hashbuffers. Maps protobuf field t
 | `tests/test_util.py` | `padded_element_size`, `pack_flat_array`, `unpack_flat_array`, `bit_length` |
 | `tests/test_fitting.py` | Table packing, alignment, outlink logic |
 | `tests/test_store.py` | `BlockStore` store/fetch/HMAC verification |
+| `tests/test_inspector.py` | `inspect_block`, `inspect_and_format` (uses JSON vectors) |
+| `tests/test_main.py` | CLI smoke tests (`__main__`) |
 
 ### Array tests (`tests/arrays/`)
 | Test file | Tests for |
