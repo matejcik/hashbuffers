@@ -675,19 +675,18 @@ def gen_negative() -> list[dict[str, t.Any]]:
         )
     )
 
-    # 7. block_inner_alignment: BLOCK at 2-aligned offset but sub-block needs 4-alignment
-    # The sub-block is a DATA block of u32 elements (alignment 4).
-    # With 1 entry: heap_start = 6. BLOCK at offset 6 → 6 is 2-aligned (valid for
-    # general BLOCK) but the DATA sub-block's alignment is 4, so offset must be
-    # 4-aligned. This tests TABLE validation step 7.4.
+    # 7. block_not_4_aligned: BLOCK entry at non-4-aligned offset.
+    # All heap entries are 4-aligned in this format.
+    # With 1 entry: heap_start = 6 (not 4-aligned). BLOCK at offset 6 fails the
+    # universal 4-alignment check.
     # DATA sub-block: header(2) + elem_info(2) + one u32(4) = 8 bytes, align=4
-    sub_block = BlockType.DATA.encode(8) + Tagged16(2, 4).encode() + b"\x01\x00\x00\x00"  # align=4, size=4, one u32
+    sub_block = BlockType.DATA.encode(8) + Tagged16(2, 4).encode() + b"\x01\x00\x00\x00"
     heap = sub_block
     block = build_table_bytes([TableEntryRaw(TableEntryType.BLOCK, 6)], heap)
     vectors.append(
         negative(
-            "block_inner_alignment",
-            "BLOCK entry at offset 6 (2-aligned) but sub-block is DATA with alignment 4",
+            "block_not_4_aligned",
+            "BLOCK entry at offset 6 (not 4-byte aligned)",
             {
                 "version": 1,
                 "root": "Root",
@@ -700,7 +699,7 @@ def gen_negative() -> list[dict[str, t.Any]]:
                 },
             },
             block,
-            "Sub-block alignment requirement not satisfied",
+            "BLOCK entry is not 4-byte aligned",
         )
     )
 
@@ -860,111 +859,123 @@ def gen_negative() -> list[dict[str, t.Any]]:
         )
     )
 
-    # 15. direct8_not_8_aligned: DIRECT8 at non-8-aligned offset
-    # TABLE with 2 entries. heap_start = 8. Put DIRECT8 at offset 12 (4-aligned but not 8).
+    # 15. direct8_not_4_aligned: DIRECT8 at non-4-aligned offset.
+    # In this format every heap entry is 4-aligned (max alignment is 4).
+    # TABLE with 1 entry: heap_start = 6 (not 4-aligned).
     heap = b"\x00" * 16
     block = build_table_bytes(
-        [TableEntryRaw(TableEntryType.NULL, 0), TableEntryRaw(TableEntryType.DIRECT8, 12)],
+        [TableEntryRaw(TableEntryType.DIRECT8, 6)],
         heap,
     )
     vectors.append(
         negative(
-            "direct8_not_8_aligned",
-            "DIRECT8 entry at offset 12 (not 8-byte aligned)",
+            "direct8_not_4_aligned",
+            "DIRECT8 entry at offset 6 (not 4-byte aligned)",
             {
                 "version": 1,
                 "root": "Root",
                 "structs": {
                     "Root": {
                         "fields": [
-                            {"index": 0, "name": "x", "type": "u8"},
-                            {"index": 1, "name": "big", "type": "u64"},
+                            {"index": 0, "name": "big", "type": "u64"},
                         ]
                     },
                 },
             },
             block,
-            "DIRECT8 entry is not 8-byte aligned",
+            "DIRECT8 entry is not 4-byte aligned",
         )
     )
 
-    # 16. fixed_array_block_misaligned: u32[3] BLOCK at non-4-aligned offset
-    # TABLE with 2 entries. heap_start = 8. First entry = DIRECT4 at 8 (4 bytes).
-    # Second entry = BLOCK at offset 14 (not 4-aligned) containing a DATA block.
+    # 16. fixed_array_block_misaligned: u32[3] BLOCK at non-4-aligned offset.
+    # Every heap entry is 4-aligned in this format. heap_start = 6 (not 4-aligned).
     # DATA block: block_header(2) + elem_info(2) + 12 bytes data = 16
-    sub = BlockType.DATA.encode(16) + Tagged16(2, 4).encode() + b"\x00" * 12  # align=4, size=4, 3 u32s
-    heap = b"\x00" * 4 + b"\x42\x42" + sub  # 4 bytes + 2 padding + sub_block
+    sub = BlockType.DATA.encode(16) + Tagged16(2, 4).encode() + b"\x00" * 12
+    heap = sub
     block = build_table_bytes(
-        [TableEntryRaw(TableEntryType.DIRECT4, 8), TableEntryRaw(TableEntryType.BLOCK, 14)],
+        [TableEntryRaw(TableEntryType.BLOCK, 6)],
         heap,
     )
     vectors.append(
         negative(
             "fixed_array_block_misaligned",
-            "BLOCK entry for u32[3] at offset 14 (not aligned to element alignment 4)",
+            "BLOCK entry for u32[3] at offset 6 (not 4-byte aligned)",
             {
                 "version": 1,
                 "root": "Root",
                 "structs": {
                     "Root": {
                         "fields": [
-                            {"index": 0, "name": "x", "type": "u32"},
-                            {"index": 1, "name": "vec", "type": "u32[3]"},
+                            {"index": 0, "name": "vec", "type": "u32[3]"},
                         ]
                     },
                 },
             },
             block,
-            "Fixed array BLOCK entry is not properly aligned",
+            "BLOCK entry is not 4-byte aligned",
         )
     )
 
-    # 17. directdata_params_nonzero: DIRECTDATA header with params != 0
-    # TABLE with 1 entry, heap_start=6. DIRECTDATA at offset 6.
-    # Header: params=1, number=2 → t16(1, 2) + 2 bytes data
-    dd_header = Tagged16(1, 2).encode()  # params=1 (reserved!)
-    dd_data = b"\xAB\xCD"
-    heap = dd_header + dd_data
-    block = build_table_bytes([TableEntryRaw(TableEntryType.DIRECTDATA, 6)], heap)
+    # 17. data_align_power_reserved: DATA block with align_power = 3 (reserved).
+    # Format permits align_power values 0, 1, 2 (alignments 1, 2, 4). Value 3 is reserved.
+    sub = BlockType.DATA.encode(8) + Tagged16(3, 4).encode() + b"\x00" * 4
+    heap = sub
+    block = build_table_bytes(
+        [
+            TableEntryRaw(TableEntryType.BLOCK, 8),
+            TableEntryRaw(TableEntryType.NULL, 0),
+        ],
+        heap,
+    )
     vectors.append(
         negative(
-            "directdata_params_nonzero",
-            "DIRECTDATA header with non-zero params (reserved)",
+            "data_align_power_reserved",
+            "DATA block with align_power=3 (reserved value)",
             {
                 "version": 1,
                 "root": "Root",
                 "structs": {
                     "Root": {
-                        "fields": [{"index": 0, "name": "data", "type": "bytes"}],
-                    }
+                        "fields": [
+                            {"index": 0, "name": "vec", "type": "u32[1]"},
+                        ]
+                    },
                 },
             },
             block,
-            "DIRECTDATA header params are not zero",
+            "align_power out of range",
         )
     )
 
-    # 18. directdata_length_exceeds_block: DIRECTDATA length overflows block
-    # TABLE with 1 entry, heap_start=6. DIRECTDATA at offset 6.
-    # Header: params=0, number=100 but block only has 4 bytes of data after header
-    dd_header = Tagged16(0, 100).encode()  # claims 100 bytes
-    heap = dd_header + b"\x00" * 4  # only 4 bytes, not 100
-    block = build_table_bytes([TableEntryRaw(TableEntryType.DIRECTDATA, 6)], heap)
+    # 18. data_elem_info_reserved_bit: DATA block with elem_info reserved bit set.
+    # elem_info parameters: 2 bits align_power | 1 bit reserved | 13 bits elem_size.
+    # Set the reserved bit (mask 0b100) on a valid align_power.
+    sub = BlockType.DATA.encode(8) + Tagged16(0b110, 4).encode() + b"\x00" * 4
+    heap = sub
+    block = build_table_bytes(
+        [
+            TableEntryRaw(TableEntryType.BLOCK, 8),
+            TableEntryRaw(TableEntryType.NULL, 0),
+        ],
+        heap,
+    )
     vectors.append(
         negative(
-            "directdata_length_exceeds_block",
-            "DIRECTDATA at offset 6 claims length 100 but block is too small",
+            "data_elem_info_reserved_bit",
+            "DATA block elem_info has reserved bit set",
             {
                 "version": 1,
                 "root": "Root",
                 "structs": {
                     "Root": {
-                        "fields": [{"index": 0, "name": "data", "type": "bytes"}],
-                    }
+                        "fields": [
+                            {"index": 0, "name": "vec", "type": "u32[1]"},
+                        ]
+                    },
                 },
             },
             block,
-            "DIRECTDATA data exceeds block size",
+            "Reserved bit in elem_info is set",
         )
     )
 

@@ -150,8 +150,8 @@
     "error": "Link limit must not be 0"
   },
   {
-    "name": "block_inner_alignment",
-    "description": "BLOCK entry at offset 6 (2-aligned) but sub-block is DATA with alignment 4",
+    "name": "block_not_4_aligned",
+    "description": "BLOCK entry at offset 6 (not 4-byte aligned)",
     "schema": {
       "version": 1,
       "root": "Root",
@@ -172,7 +172,7 @@
     "store": {
       "4c010be0b9b384e770e556d51031b5248bb1b1b1b0cbefd63e9ceaae5c3c24f9": "0e00010006a00840044001000000"
     },
-    "error": "Sub-block alignment requirement not satisfied"
+    "error": "BLOCK entry is not 4-byte aligned"
   },
   {
     "name": "subblock_exceeds_parent",
@@ -400,8 +400,8 @@
     "error": "DIRECT4 entry is not 4-byte aligned"
   },
   {
-    "name": "direct8_not_8_aligned",
-    "description": "DIRECT8 entry at offset 12 (not 8-byte aligned)",
+    "name": "direct8_not_4_aligned",
+    "description": "DIRECT8 entry at offset 6 (not 4-byte aligned)",
     "schema": {
       "version": 1,
       "root": "Root",
@@ -410,11 +410,6 @@
           "fields": [
             {
               "index": 0,
-              "name": "x",
-              "type": "u8"
-            },
-            {
-              "index": 1,
               "name": "big",
               "type": "u64"
             }
@@ -423,15 +418,15 @@
       }
     },
     "store_key": "746573742d766563746f7273",
-    "root_digest": "8e838faffbd734586a40b4e2692e09828aa83f17829ad675de8f6152ffaf25e6",
+    "root_digest": "58ce9d7e20aae5fec6d361778ed4f6c316ca25d70aa5c08484d02522c119f0e8",
     "store": {
-      "8e838faffbd734586a40b4e2692e09828aa83f17829ad675de8f6152ffaf25e6": "1800020000000c6000000000000000000000000000000000"
+      "58ce9d7e20aae5fec6d361778ed4f6c316ca25d70aa5c08484d02522c119f0e8": "16000100066000000000000000000000000000000000"
     },
-    "error": "DIRECT8 entry is not 8-byte aligned"
+    "error": "DIRECT8 entry is not 4-byte aligned"
   },
   {
     "name": "fixed_array_block_misaligned",
-    "description": "BLOCK entry for u32[3] at offset 14 (not aligned to element alignment 4)",
+    "description": "BLOCK entry for u32[3] at offset 6 (not 4-byte aligned)",
     "schema": {
       "version": 1,
       "root": "Root",
@@ -440,11 +435,6 @@
           "fields": [
             {
               "index": 0,
-              "name": "x",
-              "type": "u32"
-            },
-            {
-              "index": 1,
               "name": "vec",
               "type": "u32[3]"
             }
@@ -453,15 +443,15 @@
       }
     },
     "store_key": "746573742d766563746f7273",
-    "root_digest": "9feee690074f6242ccc283e2c00190bbb00ea94818a9c4850817957df35dadfa",
+    "root_digest": "7b951206321e5f8d712c7a9b6f12456d5a9dc7c5b57158f79c9163a263d381d3",
     "store": {
-      "9feee690074f6242ccc283e2c00190bbb00ea94818a9c4850817957df35dadfa": "1e00020008400ea000000000424210400440000000000000000000000000"
+      "7b951206321e5f8d712c7a9b6f12456d5a9dc7c5b57158f79c9163a263d381d3": "1600010006a010400440000000000000000000000000"
     },
-    "error": "Fixed array BLOCK entry is not properly aligned"
+    "error": "BLOCK entry is not 4-byte aligned"
   },
   {
-    "name": "directdata_params_nonzero",
-    "description": "DIRECTDATA header with non-zero params (reserved)",
+    "name": "data_align_power_reserved",
+    "description": "DATA block with align_power=3 (reserved value)",
     "schema": {
       "version": 1,
       "root": "Root",
@@ -470,23 +460,23 @@
           "fields": [
             {
               "index": 0,
-              "name": "data",
-              "type": "bytes"
+              "name": "vec",
+              "type": "u32[1]"
             }
           ]
         }
       }
     },
     "store_key": "746573742d766563746f7273",
-    "root_digest": "c0d68416bdc4132e38704e52eafced564855575956c533e4371d1732e153c706",
+    "root_digest": "f4fe4230082f00907228c77aef9d26494ff11ed9c3cfe69a5d408192c166108b",
     "store": {
-      "c0d68416bdc4132e38704e52eafced564855575956c533e4371d1732e153c706": "0a00010006200220abcd"
+      "f4fe4230082f00907228c77aef9d26494ff11ed9c3cfe69a5d408192c166108b": "1000020008a000000840046000000000"
     },
-    "error": "DIRECTDATA header params are not zero"
+    "error": "align_power out of range"
   },
   {
-    "name": "directdata_length_exceeds_block",
-    "description": "DIRECTDATA at offset 6 claims length 100 but block is too small",
+    "name": "data_elem_info_reserved_bit",
+    "description": "DATA block elem_info has reserved bit set",
     "schema": {
       "version": 1,
       "root": "Root",
@@ -495,19 +485,19 @@
           "fields": [
             {
               "index": 0,
-              "name": "data",
-              "type": "bytes"
+              "name": "vec",
+              "type": "u32[1]"
             }
           ]
         }
       }
     },
     "store_key": "746573742d766563746f7273",
-    "root_digest": "b012c04f4fdb5206191a710b088f772def476e1be41529a89f098f826344042d",
+    "root_digest": "025b01d7e230c14b4ba45e069bf9cd98beb597eb5ed77c3217f659f1c79421be",
     "store": {
-      "b012c04f4fdb5206191a710b088f772def476e1be41529a89f098f826344042d": "0c0001000620640000000000"
+      "025b01d7e230c14b4ba45e069bf9cd98beb597eb5ed77c3217f659f1c79421be": "1000020008a00000084004c000000000"
     },
-    "error": "DIRECTDATA data exceeds block size"
+    "error": "Reserved bit in elem_info is set"
   },
   {
     "name": "zero_offset",
