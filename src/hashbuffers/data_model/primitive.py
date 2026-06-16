@@ -1,8 +1,7 @@
 import struct
 from dataclasses import dataclass
 
-from ..codec.table import DirectFixedEntry, IntValue, TableEntry
-from ..fitting import int_inline_or_direct
+from ..codec.table import DirectFixedEntry, InlineIntEntry, IntValue, TableEntry
 from ..store import BlockStore
 from ..util import bit_length
 from .common import FixedFieldType
@@ -31,7 +30,10 @@ class PrimitiveInt(FixedFieldType[int]):
             n = self.size * 8
             type_name = f"{ltr}{n}"
             raise OverflowError(f"Value {value} is too large for {type_name}")
-        return int_inline_or_direct(value, self.signed)
+
+        if InlineIntEntry.fits(value, self.signed):
+            return InlineIntEntry.from_int(value, self.signed)
+        return DirectFixedEntry.from_int(value, self.signed)
 
     def decode(self, entry: TableEntry, store: BlockStore) -> int:
         if not isinstance(entry, IntValue):
