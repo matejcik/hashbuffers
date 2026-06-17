@@ -139,7 +139,7 @@ def _adapt(
 
 
 def EnumType(enum_cls: type[E], repr: FixedFieldType[int] = U8) -> FixedFieldType[E]:
-    adapter = AdapterCodec(lambda value: value.value, enum_cls)
+    adapter = AdapterCodec(lambda value: int(value), enum_cls)
     return _FixedAdapterFieldType(repr, adapter)
 
 

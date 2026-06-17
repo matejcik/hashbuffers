@@ -11,12 +11,6 @@ from hashbuffers.codec.table import (
     TableEntryType,
 )
 from hashbuffers.data_model.primitive import F32, F64, I32, U8, U32
-from hashbuffers.store import BlockStore
-
-
-@pytest.fixture
-def store():
-    return BlockStore(b"test-key")
 
 
 class TestPrimitiveInt:
@@ -76,7 +70,7 @@ class TestPrimitiveFloat:
         entry = F32.encode(1.0, store)
         assert isinstance(entry, DirectFixedEntry)
 
-    def test_decode_null(self, store):
+    def test_decode_null(self):
         table = TableBlock.build([TableEntryRaw(TableEntryType.NULL, 0)], b"")
         assert isinstance(table[0], NullEntry)
 

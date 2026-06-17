@@ -14,12 +14,6 @@ from hashbuffers.arrays import (
 )
 from hashbuffers.codec import SIZE_MAX, DataBlock, LinksBlock
 from hashbuffers.fitting import BlockEntry, Table
-from hashbuffers.store import BlockStore
-
-
-@pytest.fixture
-def store():
-    return BlockStore(b"test-key")
 
 
 class TestBuildBytestringTree:

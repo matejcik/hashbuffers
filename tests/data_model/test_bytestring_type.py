@@ -6,12 +6,6 @@ from hashbuffers.codec import Link, TableBlock
 from hashbuffers.codec.table import NullEntry, TableEntryRaw, TableEntryType
 from hashbuffers.data_model.array import BytestringType
 from hashbuffers.fitting import Table
-from hashbuffers.store import BlockStore
-
-
-@pytest.fixture
-def store():
-    return BlockStore(b"test-key")
 
 
 class TestBytestringType:
@@ -23,8 +17,7 @@ class TestBytestringType:
         result = bt.decode(table[0], store)
         assert result == b"hello"
 
-    def test_decode_null(self, store):
-        bt = BytestringType()
+    def test_decode_null(self):
         table = TableBlock.build([TableEntryRaw(TableEntryType.NULL, 0)], b"")
         assert isinstance(table[0], NullEntry)
 

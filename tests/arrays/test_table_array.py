@@ -5,12 +5,6 @@ import pytest
 from hashbuffers.arrays import TableArray, build_table_array
 from hashbuffers.codec import DataBlock, Link, TableBlock
 from hashbuffers.fitting import Table
-from hashbuffers.store import BlockStore
-
-
-@pytest.fixture
-def store():
-    return BlockStore(b"test-key")
 
 
 def make_table_array(store, count):

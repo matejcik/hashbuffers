@@ -12,12 +12,6 @@ from hashbuffers.schema import (
     Field,
     HashBuffer,
 )
-from hashbuffers.store import BlockStore
-
-
-@pytest.fixture
-def store():
-    return BlockStore(b"test-key")
 
 
 class TestHashBufferInit:

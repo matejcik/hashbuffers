@@ -12,11 +12,11 @@ from .links import Link
 
 class TableEntryType(IntEnum):
     NULL = 0b000
+    INLINE = 0b001
     DIRECT4 = 0b010
     DIRECT8 = 0b011
-    INLINE = 0b100
-    BLOCK = 0b101
-    LINK = 0b110
+    BLOCK = 0b100
+    LINK = 0b101
 
     def is_pointer(self) -> bool:
         return self in (

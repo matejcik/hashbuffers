@@ -10,11 +10,6 @@ from hashbuffers.codec import Block, DataBlock, Link, LinksBlock
 from hashbuffers.store import BlockStore
 
 
-@pytest.fixture
-def store() -> BlockStore:
-    return BlockStore(b"test-key")
-
-
 def data_leaf(data: bytes) -> DataBlock:
     return DataBlock.build(data, elem_size=1, elem_align=1)
 

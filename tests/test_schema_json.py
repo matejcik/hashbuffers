@@ -1,7 +1,5 @@
 """Tests for JSON schema dump and load."""
 
-from __future__ import annotations
-
 import typing as t
 from enum import IntEnum
 
@@ -34,12 +32,6 @@ from hashbuffers.schema_json import (
     load_schema_json,
 )
 from hashbuffers.store import BlockStore
-
-
-@pytest.fixture
-def store():
-    return BlockStore(b"test-key")
-
 
 # ---- Test schemas ----
 

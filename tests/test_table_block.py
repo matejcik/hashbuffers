@@ -54,14 +54,14 @@ def test_sign_extend_13bit():
 
 
 def test_decode_rejects_reserved_vtable_types():
-    """Table decode must reject vtable entries with reserved type tags 0b011, 0b101."""
+    """Table decode must reject vtable entries with reserved type tags 0b110, 0b111."""
     valid = TableBlock.build(
         [TableEntryRaw(TableEntryType.NULL, 0)],
         b"",
     )
     encoded = valid.encode()
     # Layout: header 0-1, vtable_header 2-3, first vtable_entry 4-5
-    for reserved_type in (0b001, 0b111):
+    for reserved_type in (0b110, 0b111):
         encoded_mut = bytearray(encoded)
         entry_val = int.from_bytes(encoded_mut[4:6], "little")
         entry_val = (entry_val & 0x1FFF) | (reserved_type << 13)

@@ -3,12 +3,6 @@
 import pytest
 
 from hashbuffers.codec import DataBlock
-from hashbuffers.store import BlockStore
-
-
-@pytest.fixture
-def store():
-    return BlockStore(b"test-key")
 
 
 class TestBlockStore:
@@ -46,5 +40,5 @@ class TestBlockStore:
         digest = store.store(block)
         # Tamper with stored data
         store.blocks[digest] = b"\xff" * len(store.blocks[digest])
-        with pytest.raises(ValueError, match="HMAC verification failed"):
+        with pytest.raises(ValueError, match="Digest verification failed"):
             store.fetch(digest)

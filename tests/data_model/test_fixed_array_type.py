@@ -7,12 +7,6 @@ from hashbuffers.codec.table import TableEntryRaw, TableEntryType
 from hashbuffers.data_model.array import FixedArrayType
 from hashbuffers.data_model.primitive import U8, U32
 from hashbuffers.fitting import Table
-from hashbuffers.store import BlockStore
-
-
-@pytest.fixture
-def store():
-    return BlockStore(b"test-key")
 
 
 class TestFixedArrayTypeInit:

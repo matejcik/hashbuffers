@@ -8,7 +8,6 @@ Run from the project root:
 from __future__ import annotations
 
 import hashlib
-import hmac
 import json
 import typing as t
 from enum import IntEnum
@@ -41,20 +40,13 @@ from hashbuffers.schema import (
 from hashbuffers.schema_json import dump_schema
 from hashbuffers.store import BlockStore
 
-STORE_KEY = b"test-vectors"
 OUTPUT_DIR = Path(__file__).parent
 
 
 # ---- Helpers ----
 
 
-def make_store() -> BlockStore:
-    return BlockStore(STORE_KEY)
-
-
-def encode_and_capture(
-    obj: HashBuffer, store: BlockStore
-) -> bytes:
+def encode_and_capture(obj: HashBuffer, store: BlockStore) -> bytes:
     """Encode obj, store root block in store, return root digest."""
     root_bytes = obj.encode(store)
     return store.store_bytes(root_bytes)
@@ -71,21 +63,16 @@ def positive(
     obj: HashBuffer,
     message: dict[str, t.Any],
 ) -> dict[str, t.Any]:
-    store = make_store()
+    store = BlockStore()
     root_digest = encode_and_capture(obj, store)
     return {
         "name": name,
         "description": description,
         "schema": dump_schema(root_cls),
         "message": message,
-        "store_key": STORE_KEY.hex(),
         "root_digest": root_digest.hex(),
         "store": store_to_hex(store),
     }
-
-
-def hmac_digest(data: bytes) -> bytes:
-    return hmac.new(STORE_KEY, data, hashlib.sha256).digest()
 
 
 def negative(
@@ -99,24 +86,21 @@ def negative(
     store_dict: dict[str, str] = {}
     if extra_blocks:
         for block_bytes in extra_blocks:
-            d = hmac_digest(block_bytes)
-            store_dict[d.hex()] = block_bytes.hex()
-    root_digest = hmac_digest(root_bytes)
-    store_dict[root_digest.hex()] = root_bytes.hex()
+            d = hashlib.sha256(block_bytes).hexdigest()
+            store_dict[d] = block_bytes.hex()
+    root_digest = hashlib.sha256(root_bytes).hexdigest()
+    store_dict[root_digest] = root_bytes.hex()
     return {
         "name": name,
         "description": description,
         "schema": schema,
-        "store_key": STORE_KEY.hex(),
-        "root_digest": root_digest.hex(),
+        "root_digest": root_digest,
         "store": store_dict,
         "error": error,
     }
 
 
-def build_table_bytes(
-    entries: list[TableEntryRaw], heap: bytes
-) -> bytes:
+def build_table_bytes(entries: list[TableEntryRaw], heap: bytes) -> bytes:
     """Manually build TABLE block bytes."""
     vtable_count = len(entries)
     size = 4 + 2 * vtable_count + len(heap)
@@ -217,7 +201,12 @@ def gen_positive() -> list[dict[str, t.Any]]:
             "Signed integer types with negative values, including extremes",
             SignedNeg,
             SignedNeg(a=-128, b=-32768, c=-2_147_483_648, d=-9_223_372_036_854_775_808),
-            {"a": -128, "b": -32768, "c": -2_147_483_648, "d": -9_223_372_036_854_775_808},
+            {
+                "a": -128,
+                "b": -32768,
+                "c": -2_147_483_648,
+                "d": -9_223_372_036_854_775_808,
+            },
         )
     )
 
@@ -430,9 +419,7 @@ def gen_positive() -> list[dict[str, t.Any]]:
             "struct_array_with_count",
             "Fixed-count array of structs Inner[3]",
             StructArrCount,
-            StructArrCount(
-                items=[Inner(value=10), Inner(value=20), Inner(value=30)]
-            ),
+            StructArrCount(items=[Inner(value=10), Inner(value=20), Inner(value=30)]),
             {"items": [{"value": 10}, {"value": 20}, {"value": 30}]},
         )
     )
@@ -483,9 +470,7 @@ def gen_positive() -> list[dict[str, t.Any]]:
             "nested_struct_outlink",
             "Two nested structs each with ~4KB data, one outlinks as LINK entry",
             OutlinkNested,
-            OutlinkNested(
-                a=BigInner(data=big_data), b=BigInner(data=big_data)
-            ),
+            OutlinkNested(a=BigInner(data=big_data), b=BigInner(data=big_data)),
             {"a": {"data": big_data.hex()}, "b": {"data": big_data.hex()}},
         )
     )
@@ -646,7 +631,9 @@ def gen_negative() -> list[dict[str, t.Any]]:
 
     # 5. link_not_4_aligned: LINK at offset not divisible by 4
     # With 1 entry, heap_start = 6. LINK at offset 6 → 6 % 4 = 2 → error.
-    link_data = b"\x00" * 32 + (1).to_bytes(4, "little")  # valid link: dummy digest, limit=1
+    link_data = b"\x00" * 32 + (1).to_bytes(
+        4, "little"
+    )  # valid link: dummy digest, limit=1
     heap = link_data + b"\x00" * 2  # padding to fill block
     block = build_table_bytes([TableEntryRaw(TableEntryType.LINK, 6)], heap)
     vectors.append(
@@ -726,7 +713,9 @@ def gen_negative() -> list[dict[str, t.Any]]:
     # heap = 4 bytes. size = 2+4+4=10. sentinel=10 matches.
     # Corrupt: change sentinel to 8.
     slots_hdr = BlockType.SLOTS.encode(10)
-    offsets_bytes = (6).to_bytes(2, "little") + (8).to_bytes(2, "little")  # bad sentinel
+    offsets_bytes = (6).to_bytes(2, "little") + (8).to_bytes(
+        2, "little"
+    )  # bad sentinel
     heap = b"abcd"
     vectors.append(
         negative(
@@ -834,7 +823,9 @@ def gen_negative() -> list[dict[str, t.Any]]:
     # 13. wrong_block_type: DATA block where TABLE expected (root struct)
     # Root should be TABLE, but we provide a DATA block.
     # DATA block: block_header(2) + elem_info(2) = 4 bytes minimum
-    data_block = BlockType.DATA.encode(4) + Tagged16(0, 1).encode()  # elem_align=1, elem_size=1
+    data_block = (
+        BlockType.DATA.encode(4) + Tagged16(0, 1).encode()
+    )  # elem_align=1, elem_size=1
     vectors.append(
         negative(
             "wrong_block_type",
@@ -1059,9 +1050,7 @@ def gen_negative() -> list[dict[str, t.Any]]:
     # heap_start=6 (1 entry), first DIRECT4 must be at offset 8 (with 2 bytes padding).
     # DIRECT4 of size 4 ends at 12; trailing 4 zero bytes make block size 16.
     heap = b"\x00\x00\x01\x02\x03\x04\x00\x00\x00\x00"
-    block = build_table_bytes(
-        [TableEntryRaw(TableEntryType.DIRECT4, 8)], heap
-    )
+    block = build_table_bytes([TableEntryRaw(TableEntryType.DIRECT4, 8)], heap)
     vectors.append(
         negative(
             "table_trailing_padding",

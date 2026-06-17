@@ -32,7 +32,7 @@ def _load_vectors(name: str) -> list[dict[str, t.Any]]:
 
 
 def _build_store(vector: dict[str, t.Any]) -> BlockStore:
-    store = BlockStore(bytes.fromhex(vector["store_key"]))
+    store = BlockStore()
     for digest_hex, block_hex in vector["store"].items():
         digest = bytes.fromhex(digest_hex)
         block_data = bytes.fromhex(block_hex)
@@ -186,12 +186,11 @@ class TestPositiveVectors:
 
     def test_encode_roundtrip(self, vector: dict[str, t.Any]) -> None:
         schema = load_schema(vector["schema"])
-        store_key = bytes.fromhex(vector["store_key"])
         encodable = _json_to_encodable(
             vector["message"], schema.root.type.fields, schema
         )
 
-        encode_store = BlockStore(store_key)
+        encode_store = BlockStore()
         entry = schema.root.type.encode(encodable, encode_store)
         root_bytes = entry.encode()
         encode_store.store_bytes(root_bytes)
@@ -204,12 +203,11 @@ class TestPositiveVectors:
     def test_encode_exact(self, vector: dict[str, t.Any]) -> None:
         """Verify encoding produces byte-exact match with the test vector."""
         schema = load_schema(vector["schema"])
-        store_key = bytes.fromhex(vector["store_key"])
         encodable = _json_to_encodable(
             vector["message"], schema.root.type.fields, schema
         )
 
-        encode_store = BlockStore(store_key)
+        encode_store = BlockStore()
         entry = schema.root.type.encode(encodable, encode_store)
         root_bytes = entry.encode()
         root_digest = encode_store.store_bytes(root_bytes)

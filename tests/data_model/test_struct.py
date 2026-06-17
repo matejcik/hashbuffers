@@ -7,12 +7,6 @@ from hashbuffers.codec.table import NullEntry, TableEntryRaw, TableEntryType
 from hashbuffers.data_model.primitive import U8, U16, U32
 from hashbuffers.data_model.struct import LazyStructMapping, StructField, StructType
 from hashbuffers.fitting import BlockEntry
-from hashbuffers.store import BlockStore
-
-
-@pytest.fixture
-def store():
-    return BlockStore(b"test-key")
 
 
 def make_struct_type(*fields):

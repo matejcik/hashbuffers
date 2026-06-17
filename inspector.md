@@ -89,7 +89,7 @@ The inspector displays vtable entries according to their type:
 | `BLOCK` | `BLOCK offset=N` (sub-block shown recursively below) |
 | `LINK` | `LINK offset=N digest=...  limit=N` |
 
-Reserved entry types (`0b001`, `0b111`) cause vtable decoding to fail.
+Reserved entry types (`0b110`, `0b111`) cause vtable decoding to fail.
 
 ## DATA blocks
 

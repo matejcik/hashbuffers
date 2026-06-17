@@ -61,14 +61,14 @@ def test_inspect_negative_blocks(block_data: bytes) -> None:
 
 
 def test_inspect_and_format_text() -> None:
-    data = bytes.fromhex("080001002a800000")
+    data = bytes.fromhex("080001002a200000")
     text = inspect_and_format(data, as_json=False)
     assert "TABLE block" in text
     assert "INLINE value=42" in text
 
 
 def test_inspect_and_format_json() -> None:
-    data = bytes.fromhex("080001002a800000")
+    data = bytes.fromhex("080001002a200000")
     parsed = json.loads(inspect_and_format(data, as_json=True))
     assert parsed["block_type"] == "TABLE"
     assert parsed["vtable"] == ["INLINE value=42"]

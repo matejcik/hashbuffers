@@ -4,12 +4,6 @@ import pytest
 
 from hashbuffers.arrays import DataArray, build_data_array
 from hashbuffers.codec import SlotsBlock
-from hashbuffers.store import BlockStore
-
-
-@pytest.fixture
-def store():
-    return BlockStore(b"test-key")
 
 
 def make_data_array(store, values):

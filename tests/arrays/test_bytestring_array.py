@@ -4,12 +4,6 @@ import pytest
 
 from hashbuffers.arrays import BytestringArray, build_bytestring_array
 from hashbuffers.codec import SIZE_MAX, DataBlock
-from hashbuffers.store import BlockStore
-
-
-@pytest.fixture
-def store():
-    return BlockStore(b"test-key")
 
 
 class TestBytestringArrayBasic:

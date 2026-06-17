@@ -1,15 +1,8 @@
 """Tests for trezorproto bridge: protobuf MessageType <-> Hashbuffers."""
 
-import pytest
 from trezorlib import messages
 
-from hashbuffers.store import BlockStore
 from hashbuffers.trezorproto import deserialize, serialize
-
-
-@pytest.fixture
-def store():
-    return BlockStore(b"test-key-trezorproto")
 
 
 class TestSimpleMessages:

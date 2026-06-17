@@ -4,13 +4,6 @@ import pytest
 
 from hashbuffers.arrays import linktree_reduce
 from hashbuffers.codec import SIZE_MAX, DataBlock, LinksBlock
-from hashbuffers.fitting import BlockEntry
-from hashbuffers.store import BlockStore
-
-
-@pytest.fixture
-def store():
-    return BlockStore(b"test-key")
 
 
 def make_leaf_block(data: bytes = b"x") -> DataBlock:

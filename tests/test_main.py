@@ -20,13 +20,13 @@ class _FakeStdin:
 
 
 def test_try_decode_hex() -> None:
-    raw = bytes.fromhex("080001002a800000")
+    raw = bytes.fromhex("080001002a200000")
     assert _try_decode(raw.hex()) == raw
     assert _try_decode(f"  {raw.hex()}  ") == raw
 
 
 def test_try_decode_base64() -> None:
-    raw = bytes.fromhex("080001002a800000")
+    raw = bytes.fromhex("080001002a200000")
     encoded = base64.b64encode(raw).decode("ascii")
     assert _try_decode(encoded) == raw
 
@@ -37,13 +37,13 @@ def test_try_decode_invalid() -> None:
 
 
 def test_read_stdin_hex(monkeypatch: pytest.MonkeyPatch) -> None:
-    raw = bytes.fromhex("080001002a800000")
+    raw = bytes.fromhex("080001002a200000")
     monkeypatch.setattr(sys, "stdin", _FakeStdin(raw.hex().encode("ascii")))
     assert _read_stdin() == raw
 
 
 def test_read_stdin_raw_binary(monkeypatch: pytest.MonkeyPatch) -> None:
-    raw = bytes.fromhex("080001002a800000")
+    raw = bytes.fromhex("080001002a200000")
     monkeypatch.setattr(sys, "stdin", _FakeStdin(raw))
     assert _read_stdin() == raw
 
@@ -58,7 +58,7 @@ def test_read_stdin_empty_exits(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_main_hex_arg(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(sys, "argv", ["hashbuffers", "080001002a800000"])
+    monkeypatch.setattr(sys, "argv", ["hashbuffers", "080001002a200000"])
     main()
     out = capsys.readouterr().out
     assert "TABLE block" in out
@@ -68,7 +68,7 @@ def test_main_hex_arg(
 def test_main_json(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(sys, "argv", ["hashbuffers", "--json", "080001002a800000"])
+    monkeypatch.setattr(sys, "argv", ["hashbuffers", "--json", "080001002a200000"])
     main()
     out = capsys.readouterr().out
     assert '"block_type": "TABLE"' in out
@@ -85,7 +85,7 @@ def test_main_stdin(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(sys, "argv", ["hashbuffers"])
-    monkeypatch.setattr(sys, "stdin", _FakeStdin(b"080001002a800000"))
+    monkeypatch.setattr(sys, "stdin", _FakeStdin(b"080001002a200000"))
     main()
     out = capsys.readouterr().out
     assert "TABLE block" in out

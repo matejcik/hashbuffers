@@ -33,11 +33,11 @@ class TestDecodeErrors:
             SimpleStruct.decode(sb[:4], store)
 
     def test_reserved_entry_type(self, store):
-        """TABLE with a reserved entry type (0b010) should be rejected."""
+        """TABLE with a reserved entry type (0b110) should be rejected."""
         valid = TableBlock.build([TableEntryRaw(TableEntryType.NULL, 0)], b"")
         encoded = bytearray(valid.encode())
-        # Mutate entry at bytes 4-5 to reserved type 0b010
-        entry_val = (0b010 << 13) | 0
+        # Mutate entry at bytes 4-5 to reserved type 0b110
+        entry_val = (0b110 << 13) | 0
         encoded[4:6] = entry_val.to_bytes(2, "little")
         with pytest.raises(ValueError):
             SimpleStruct.decode(bytes(encoded), store)

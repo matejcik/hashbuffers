@@ -13,12 +13,6 @@ from hashbuffers.data_model.array import (
 from hashbuffers.data_model.primitive import U32
 from hashbuffers.data_model.struct import StructField, StructType
 from hashbuffers.fitting import BlockEntry, Table
-from hashbuffers.store import BlockStore
-
-
-@pytest.fixture
-def store():
-    return BlockStore(b"test-key")
 
 
 class TestDataArrayType:

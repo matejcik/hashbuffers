@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Add your description here"
 readme = "README.md"
 authors = [{ name = "matejcik", email = "ja@matejcik.cz" }]
-requires-python = ">=3.12"
+requires-python = ">=3.10"
 
 [project.scripts]
 hashbuffers = "hashbuffers.__main__:main"
@@ -36,6 +36,11 @@ source = ["hashbuffers"]
 [tool.coverage.report]
 show_missing = true
 fail_under = 80
+exclude_lines = [
+    "@abstractmethod",
+    "@abc.abstractmethod",
+    "@t.overload",
+]
 
 [tool.pyright]
 pythonVersion = "3.12"

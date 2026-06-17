@@ -17,13 +17,6 @@ from hashbuffers.codec.table import (
     TableEntryType,
 )
 from hashbuffers.fitting import Table
-from hashbuffers.store import BlockStore
-
-
-@pytest.fixture
-def store():
-    return BlockStore(b"test-key")
-
 
 # --- fit_table ---
 
