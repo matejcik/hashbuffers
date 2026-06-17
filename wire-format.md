@@ -50,11 +50,6 @@ to session-bound keys, re-encoding the same data at a later time will
 necessarily produce different bytes; as such, canonicalization would be of
 limited value.
 
-The spec does not generally prohibit format abuses such as overlapping offsets,
-as long as a compliant reader can parse the content unambiguously. The thinking
-goes, if a legitimate writer could encode that same data in some other way, it's
-a non-issue.
-
 ## Data types
 
 ### Primitives
@@ -203,6 +198,10 @@ following requirements on `offset`:
 2. It MUST lie strictly between the end of the entries list and the end of the block.
 3. Pointed-to data MUST fit on the heap, that is, `offset + size <= heap_end`.
 
+Additionally, all pointer-type entries MUST be laid out in order, with no gaps
+except for alignment-padding, and the block MUST end exactly at the end of the
+last heap item.
+
 ##### `0b000 NULL`
 
 Empty entry. In struct context, represents a field whose value was not set.
@@ -244,12 +243,15 @@ Upon receiving a `TABLE` block, the reader MUST perform these validation steps:
 3. Calculate `heap_start = 4 + 2 * entry_count`, and check that `heap_start` is
    no greater than block size.
 
-For each entry, the following checks MUST be performed:
+Set `cursor` to `heap_start`. Then, for each entry in order:
 
 1. The entry is not a reserved type (`0b001` or `0b111`).
 2. For pointer-type entries (`DIRECT4`, `DIRECT8`, `BLOCK`, `LINK`):
-   `offset % 4 == 0`, `heap_start <= offset`, and `offset + entry_size <= size`,
-   where `entry_size` is taken from the table below.
+   a. `offset % 4 == 0`
+   b. set `next_entry` to `cursor` aligned up to the nearest multiple of 4
+   c. `offset == next_entry`
+   d. `offset + entry_size <= size`
+   e. update `cursor` to `offset + entry_size`.
 3. For `LINK`: the link's `limit` is not zero.
 4. For `BLOCK`: validate the sub-block at `offset` as a complete block.
 
@@ -725,10 +727,14 @@ Fitting proceeds bottom-up: a field's encoded size is only known after it has
 been serialized, so writers MUST serialize children (sub-structs, arrays) before
 the parent struct that contains them.
 
-The _encoded size_ of a field is the total number of bytes it occupies in a
-block: for a `DIRECT4`, 4 bytes; for a `DIRECT8`, 8 bytes; for a sub-block
-(sub-struct or inline array), the block size including its 2-byte block header;
-for a link, 36 bytes.
+The _encoded size_ of a field is the number of bytes it occupies on the block
+heap: for a `DIRECT4`, 4 bytes; for a `DIRECT8`, 8 bytes; for a sub-block, the
+block size; for a link, 36 bytes. For `NULL` and `INLINE` entry types, the
+encoded size is zero.
+
+The _consumed size_ of a field is the encoded size aligned up to the nearest
+multiple of 4. _Note: this definition intentionally ignores that the last field
+does not have padding at end. The fitting algorithm below corrects for this._
 
 ### Struct Member Fitting
 
@@ -747,26 +753,22 @@ The following rules apply:
    `DIRECT8`, or `BLOCK` (depending on the type), because the link would be at
    least as large as the data it points to, while adding child block overhead.
 
-3. **Filling the remaining space:** For fields too large to be considered
-   "small values" but not required to be linked, the writer must decide how to
-   utilize the remaining space in the block.
+`BLOCK` fields that are larger than a link can be externalized. If the total
+block size is larger than maximum block size, the writer SHOULD use the
+following algorithm:
 
-   Determining the globally optimal packing is a variation of the knapsack
-   problem. A recommended heuristic is **"smallest first"**: evaluate the size
-   of all remaining fields, and add them to the heap in increasing order of size
-   until the block is full. Any fields that do not fit will be externalized as
-   `LINK`s to newly allocated blocks.
+1. Sort externalizable `BLOCK` fields by consumed size ascending, then by field
+   index descending.
+2. Replace blocks with `LINK`s one by one, starting with the largest, until the
+   total block size drops below maximum block size.
+3. If no more blocks can be externalized, and the size is still over maximum,
+   the struct cannot be encoded with the chosen schema.
 
-   This algorithm maximizes the _number_ of inline fields, minimizing the total
-   number of blocks.
-
-4. **Heap layout:** Place heap entries sequentially starting at offset
-   `4 + 2 * entry_count`, padding to a 4-byte boundary before each entry.
-   `DIRECT4`, `DIRECT8`, and `LINK` have multiple-of-4 sizes and never require
-   inter-entry padding; only `BLOCK` entries with sub-block sizes that are not
-   multiples of 4 can. Padding overhead is bounded: at most 2 bytes before the
-   first entry (when `entry_count` is odd) and at most 3 bytes after each
-   `BLOCK` entry.
+Sorting by consumed size groups the fields into buckets of multiples-of-4 sizes.
+Sorting by field index then ensures stable ordering within each bucket, and
+places the last field (whose "consumed size" can technically be smaller) before
+all other fields. This makes the final ordering identical to calculating
+"consumed size" precisely.
 
 ### Array Representation
 

@@ -993,6 +993,85 @@ def gen_negative() -> list[dict[str, t.Any]]:
         )
     )
 
+    # 20. table_overlapping_entries: two DIRECT4 entries pointing to the same offset.
+    # Heap layout requires strictly increasing offsets.
+    heap = b"\x01\x02\x03\x04"
+    block = build_table_bytes(
+        [
+            TableEntryRaw(TableEntryType.DIRECT4, 8),
+            TableEntryRaw(TableEntryType.DIRECT4, 8),
+        ],
+        heap,
+    )
+    vectors.append(
+        negative(
+            "table_overlapping_entries",
+            "two DIRECT4 entries pointing to the same heap offset (overlap)",
+            {
+                "version": 1,
+                "root": "Root",
+                "structs": {
+                    "Root": {
+                        "fields": [
+                            {"index": 0, "name": "a", "type": "u32"},
+                            {"index": 1, "name": "b", "type": "u32"},
+                        ],
+                    }
+                },
+            },
+            block,
+            "Heap layout violation: overlapping offsets",
+        )
+    )
+
+    # 21. table_layout_gap: gap between entries beyond mandatory alignment padding.
+    # DIRECT4 at offset 8 ends at 12; next DIRECT4 must start at 12, but here at 16.
+    heap = b"\x01\x02\x03\x04\x00\x00\x00\x00\x05\x06\x07\x08"
+    block = build_table_bytes(
+        [
+            TableEntryRaw(TableEntryType.DIRECT4, 8),
+            TableEntryRaw(TableEntryType.DIRECT4, 16),
+        ],
+        heap,
+    )
+    vectors.append(
+        negative(
+            "table_layout_gap",
+            "gap between two DIRECT4 entries beyond mandatory padding",
+            {
+                "version": 1,
+                "root": "Root",
+                "structs": {
+                    "Root": {
+                        "fields": [
+                            {"index": 0, "name": "a", "type": "u32"},
+                            {"index": 1, "name": "b", "type": "u32"},
+                        ],
+                    }
+                },
+            },
+            block,
+            "Heap layout violation: gap between entries",
+        )
+    )
+
+    # 22. table_trailing_padding: block size extends past the last heap entry.
+    # heap_start=6 (1 entry), first DIRECT4 must be at offset 8 (with 2 bytes padding).
+    # DIRECT4 of size 4 ends at 12; trailing 4 zero bytes make block size 16.
+    heap = b"\x00\x00\x01\x02\x03\x04\x00\x00\x00\x00"
+    block = build_table_bytes(
+        [TableEntryRaw(TableEntryType.DIRECT4, 8)], heap
+    )
+    vectors.append(
+        negative(
+            "table_trailing_padding",
+            "DIRECT4 entry leaves 4 bytes of trailing padding at end of block",
+            SIMPLE_SCHEMA,
+            block,
+            "Heap layout violation: trailing padding",
+        )
+    )
+
     # 20. data_too_small: DATA block with size < 4
     # DATA blocks need at least 4 bytes (header + elem_info)
     data_block = BlockType.DATA.encode(2)  # just the header, no elem_info

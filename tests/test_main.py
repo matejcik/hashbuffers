@@ -55,7 +55,9 @@ def test_read_stdin_empty_exits(monkeypatch: pytest.MonkeyPatch) -> None:
     assert exc.value.code == 1
 
 
-def test_main_hex_arg(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_main_hex_arg(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     monkeypatch.setattr(sys, "argv", ["hashbuffers", "080001002a800000"])
     main()
     out = capsys.readouterr().out
@@ -63,7 +65,9 @@ def test_main_hex_arg(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFix
     assert "INLINE value=42" in out
 
 
-def test_main_json(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_main_json(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     monkeypatch.setattr(sys, "argv", ["hashbuffers", "--json", "080001002a800000"])
     main()
     out = capsys.readouterr().out
@@ -77,7 +81,9 @@ def test_main_invalid_arg_exits(monkeypatch: pytest.MonkeyPatch) -> None:
     assert exc.value.code == 1
 
 
-def test_main_stdin(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_main_stdin(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     monkeypatch.setattr(sys, "argv", ["hashbuffers"])
     monkeypatch.setattr(sys, "stdin", _FakeStdin(b"080001002a800000"))
     main()

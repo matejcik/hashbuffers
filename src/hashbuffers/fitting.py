@@ -39,6 +39,8 @@ class Table:
     def block_size(self) -> int:
         size = TableBlock.heap_start(len(self.entries))
         for entry in self.entries:
+            if entry.size() == 0:
+                continue
             size = align_up(size, 4)
             size += entry.size()
         return size
@@ -73,14 +75,18 @@ class Table:
         """
         self.fit(store)
 
-        heap_start = TableBlock.heap_start(len(self.entries))
+        cursor = TableBlock.heap_start(len(self.entries))
         vtable = []
         heap = bytearray()
         for entry in self.entries:
-            offset = align_up(len(heap) + heap_start, 4) - heap_start
-            heap.extend(b"\x00" * (offset - len(heap)))
+            next_entry = align_up(cursor, 4)
+            vtable.append(entry.to_entry_raw(next_entry))
+            if entry.size() == 0:
+                continue
+            padding = next_entry - cursor
+            heap.extend(b"\x00" * padding)
             heap.extend(entry.encode())
-            vtable.append(entry.to_entry_raw(heap_start + offset))
+            cursor += padding + entry.size()
 
         return TableBlock.build(vtable, bytes(heap))
 

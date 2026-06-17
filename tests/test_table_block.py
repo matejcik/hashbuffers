@@ -23,11 +23,13 @@ from hashbuffers.codec.table import (
 
 
 def test_encode_decode_table_block():
+    # vtable: [INLINE, NULL, DIRECT8]; heap_start = 4 + 2*3 = 10, padded to 12.
     vtable = [
         TableEntryRaw(TableEntryType.INLINE, 42),
         TableEntryRaw(TableEntryType.NULL, 0),
+        TableEntryRaw(TableEntryType.DIRECT8, 12),
     ]
-    heap = b"heap data" * 10
+    heap = b"\x00\x00" + b"datadata"
     encoded = TableBlock.build(vtable, heap).encode()
     block = TableBlock.decode(encoded)
     assert len(block.vtable) == len(vtable)
@@ -81,6 +83,85 @@ def test_decode_rejects_trailing_data():
     encoded = TableBlock.build([TableEntryRaw(TableEntryType.NULL, 0)], b"").encode()
     with pytest.raises(IOError, match="Unparsed trailing data"):
         TableBlock.decode(encoded + b"x")
+
+
+def test_rejects_overlapping_entries():
+    """Two pointer entries pointing to overlapping heap regions are invalid."""
+    # heap_start for 2 entries = 8. Both DIRECT4 at offset 8 -> overlap.
+    block = TableBlock(
+        BlockType.TABLE,
+        16,
+        [
+            TableEntryRaw(TableEntryType.DIRECT4, 8),
+            TableEntryRaw(TableEntryType.DIRECT4, 8),
+        ],
+        b"\x01\x02\x03\x04\x05\x06\x07\x08",
+    )
+    block.size = block.compute_size()
+    with pytest.raises(ValueError, match="violates layout"):
+        block.validate()
+
+
+def test_rejects_decreasing_offsets():
+    """Pointer entries must have strictly increasing offsets in entry order."""
+    block = TableBlock(
+        BlockType.TABLE,
+        16,
+        [
+            TableEntryRaw(TableEntryType.DIRECT4, 12),
+            TableEntryRaw(TableEntryType.DIRECT4, 8),
+        ],
+        b"\x01\x02\x03\x04\x05\x06\x07\x08",
+    )
+    block.size = block.compute_size()
+    with pytest.raises(ValueError, match="violates layout"):
+        block.validate()
+
+
+def test_rejects_gap_between_entries():
+    """Free space beyond mandatory 4-alignment padding is invalid."""
+    # heap_start=8, DIRECT4 at offset 8 (size 4), next expected offset 12,
+    # but second entry at 16 leaves a 4-byte gap.
+    block = TableBlock(
+        BlockType.TABLE,
+        20,
+        [
+            TableEntryRaw(TableEntryType.DIRECT4, 8),
+            TableEntryRaw(TableEntryType.DIRECT4, 16),
+        ],
+        b"\x01\x02\x03\x04\x00\x00\x00\x00\x05\x06\x07\x08",
+    )
+    block.size = block.compute_size()
+    with pytest.raises(ValueError, match="violates layout"):
+        block.validate()
+
+
+def test_rejects_trailing_padding():
+    """Block size must not extend beyond the last pointer entry."""
+    block = TableBlock(
+        BlockType.TABLE,
+        16,
+        [TableEntryRaw(TableEntryType.DIRECT4, 8)],
+        b"\x00\x00\x01\x02\x03\x04\x00\x00\x00\x00",
+    )
+    block.size = block.compute_size()
+    with pytest.raises(ValueError, match="trailing padding"):
+        block.validate()
+
+
+def test_rejects_wrong_first_offset():
+    """First pointer entry must start at align_up(heap_start, 4)."""
+    # heap_start=6 (1 entry), expected first offset = 8.
+    # Set offset to 12 -> 4-byte unexpected gap.
+    block = TableBlock(
+        BlockType.TABLE,
+        16,
+        [TableEntryRaw(TableEntryType.DIRECT4, 12)],
+        b"\x00\x00\x00\x00\x00\x00\x01\x02\x03\x04",
+    )
+    block.size = block.compute_size()
+    with pytest.raises(ValueError, match="violates layout"):
+        block.validate()
 
 
 def test_get_int_direct4_u32():
@@ -242,7 +323,7 @@ def test_direct4_offset_out_of_bounds():
         [TableEntryRaw(TableEntryType.DIRECT4, 200)],
         b"small",
     )
-    with pytest.raises(ValueError, match="out of bounds"):
+    with pytest.raises(ValueError, match="violates layout"):
         block.validate()
 
 
@@ -252,7 +333,7 @@ def test_direct4_offset_zero_rejected():
         [TableEntryRaw(TableEntryType.DIRECT4, 0)],
         b"heap",
     )
-    with pytest.raises(ValueError, match="out of bounds"):
+    with pytest.raises(ValueError, match="violates layout"):
         block.validate()
 
 
@@ -263,7 +344,7 @@ def test_direct4_not_4_aligned():
         [TableEntryRaw(TableEntryType.DIRECT4, 7)],
         heap,
     )
-    with pytest.raises(ValueError, match="not 4-aligned"):
+    with pytest.raises(ValueError, match="violates layout"):
         block.validate()
 
 
@@ -275,7 +356,7 @@ def test_direct8_not_4_aligned():
         [TableEntryRaw(TableEntryType.DIRECT8, 6)],
         heap,
     )
-    with pytest.raises(ValueError, match="not 4-aligned"):
+    with pytest.raises(ValueError, match="violates layout"):
         block.validate()
 
 
@@ -286,7 +367,7 @@ def test_table_block_link_payload_truncated():
         [TableEntryRaw(TableEntryType.LINK, heap_start)],
         b"\x00" * 10,
     )
-    with pytest.raises(ValueError, match="out of bounds"):
+    with pytest.raises(ValueError, match="violates layout"):
         block.validate()
 
 
@@ -299,7 +380,7 @@ def test_table_block_link_alignment():
         [TableEntryRaw(TableEntryType.LINK, heap_start)],
         link_bytes,
     )
-    with pytest.raises(ValueError, match="not 4-aligned"):
+    with pytest.raises(ValueError, match="violates layout"):
         block.validate()
 
 
@@ -326,7 +407,7 @@ def test_table_block_block_alignment():
         [TableEntryRaw(TableEntryType.BLOCK, heap_start)],
         inner_bytes,
     )
-    with pytest.raises(ValueError, match="not 4-aligned"):
+    with pytest.raises(ValueError, match="violates layout"):
         block.validate()
 
 
@@ -345,7 +426,7 @@ def test_table_block_nested_table_alignment():
         [TableEntryRaw(TableEntryType.BLOCK, 6)],
         inner_bytes,
     )
-    with pytest.raises(ValueError, match="not.*aligned"):
+    with pytest.raises(ValueError, match="violates layout"):
         outer.validate()
 
 
@@ -465,6 +546,11 @@ class TestDirectFixedEntry:
 
     def test_validate_out_of_bounds(self):
         block = TableBlock.build([TableEntryRaw(TableEntryType.DIRECT4, 200)], b"small")
+        with pytest.raises(ValueError, match="violates layout"):
+            block.validate()
+
+    def test_validate_at_block_end(self):
+        block = TableBlock.build([TableEntryRaw(TableEntryType.DIRECT4, 8)], b"")
         with pytest.raises(ValueError, match="out of bounds"):
             block.validate()
 

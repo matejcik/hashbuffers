@@ -5,7 +5,7 @@ import typing as t
 from dataclasses import dataclass
 from enum import IntEnum
 
-from ..util import bit_length
+from ..util import align_up, bit_length
 from .base import SIZE_MAX, Block, BlockType, Tagged16
 from .links import Link
 
@@ -17,6 +17,14 @@ class TableEntryType(IntEnum):
     INLINE = 0b100
     BLOCK = 0b101
     LINK = 0b110
+
+    def is_pointer(self) -> bool:
+        return self in (
+            TableEntryType.DIRECT4,
+            TableEntryType.DIRECT8,
+            TableEntryType.BLOCK,
+            TableEntryType.LINK,
+        )
 
 
 @dataclass
@@ -65,6 +73,11 @@ class TableEntry(abc.ABC):
     def validate(cls, table: TableBlock, entry_raw: TableEntryRaw) -> None:
         raise NotImplementedError
 
+    @classmethod
+    @abc.abstractmethod
+    def size_of(cls, table: TableBlock, entry_raw: TableEntryRaw) -> int:
+        raise NotImplementedError
+
 
 class IntValue(abc.ABC):
     @abc.abstractmethod
@@ -79,6 +92,10 @@ class IntValue(abc.ABC):
 
 class InlineEntryBase(TableEntry):
     def size(self) -> int:
+        return 0
+
+    @classmethod
+    def size_of(cls, table: TableBlock, entry_raw: TableEntryRaw) -> int:
         return 0
 
     @classmethod
@@ -164,7 +181,7 @@ class DirectFixedEntry(TableEntry, IntValue):
         raise RuntimeError("Unsupported direct size")
 
     @classmethod
-    def size_of(cls, entry_raw: TableEntryRaw) -> int:
+    def size_of(cls, table: TableBlock, entry_raw: TableEntryRaw) -> int:
         try:
             return cls.DIRECT_SIZES[entry_raw.type]
         except KeyError:
@@ -172,12 +189,12 @@ class DirectFixedEntry(TableEntry, IntValue):
 
     @classmethod
     def validate(cls, table: TableBlock, entry_raw: TableEntryRaw) -> None:
-        size = cls.size_of(entry_raw)
-        table._check_bounds(entry_raw.offset, size)
+        # nothing to validate
+        return
 
     @classmethod
     def from_table(cls, table: TableBlock, entry_raw: TableEntryRaw) -> t.Self:
-        size = cls.size_of(entry_raw)
+        size = cls.size_of(table, entry_raw)
         data = table.get_heap_data(entry_raw.offset, size)
         return cls(bytes(data))
 
@@ -219,11 +236,12 @@ class LinkEntry(TableEntry):
         return cls(Link.decode(bytes(data)))
 
     @classmethod
+    def size_of(cls, table: TableBlock, entry_raw: TableEntryRaw) -> int:
+        return Link.SIZE
+
+    @classmethod
     def validate(cls, table: TableBlock, entry_raw: TableEntryRaw) -> None:
-        assert entry_raw.type == TableEntryType.LINK
-        table._check_bounds(entry_raw.offset, Link.SIZE)
-        link = cls.from_table(table, entry_raw)
-        link.link.validate()
+        cls.from_table(table, entry_raw).link.validate()
 
     def encode(self) -> bytes:
         return self.link.encode()
@@ -250,12 +268,15 @@ class BlockEntry(TableEntry):
         return cls(decode_block(bytes(data), exact=False))
 
     @classmethod
-    def validate(cls, table: TableBlock, entry_raw: TableEntryRaw) -> None:
-        assert entry_raw.type == TableEntryType.BLOCK
+    def size_of(cls, table: TableBlock, entry_raw: TableEntryRaw) -> int:
         table._check_bounds(entry_raw.offset, 2)
-        sub_block = cls.from_table(table, entry_raw)
-        table._check_bounds(entry_raw.offset, sub_block.size())
-        sub_block.block.validate()
+        header_bytes = table.get_heap_data(entry_raw.offset, 2)
+        _, size = BlockType.decode(header_bytes)
+        return size
+
+    @classmethod
+    def validate(cls, table: TableBlock, entry_raw: TableEntryRaw) -> None:
+        cls.from_table(table, entry_raw).block.validate()
 
     def encode(self) -> bytes:
         return self.block.encode()
@@ -329,6 +350,19 @@ class TableBlock(Block):
         cls = TableEntry.TYPE_MAP[entry_raw.type]
         return cls.from_table(self, entry_raw)
 
+    def _validate_layout(self, entry: TableEntryRaw, cursor: int) -> int:
+        if not entry.type.is_pointer():
+            return cursor
+        next_offset = align_up(cursor, 4)
+        if entry.offset != next_offset:
+            raise ValueError(
+                f"Heap entry at offset {entry.offset} violates layout "
+                f"(expected offset {next_offset})"
+            )
+        entry_size = TableEntry.TYPE_MAP[entry.type].size_of(self, entry)
+        self._check_bounds(entry.offset, entry_size)
+        return next_offset + entry_size
+
     def validate(self) -> None:
         super().validate()
         heap_start = self.heap_start(len(self.vtable))
@@ -340,8 +374,16 @@ class TableBlock(Block):
             raise ValueError(
                 f"Entry count overflows block: heap_start {heap_start} > size {self.size}"
             )
+
+        cursor = heap_start
         for entry in self.vtable:
+            cursor = self._validate_layout(entry, cursor)
             TableEntry.TYPE_MAP[entry.type].validate(self, entry)
+
+        if cursor != self.size:
+            raise ValueError(
+                f"Heap has trailing padding: cursor {cursor} != size {self.size}"
+            )
 
     @classmethod
     def _decode_without_validation(cls, data: bytes) -> t.Self:

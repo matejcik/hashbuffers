@@ -525,6 +525,91 @@
     "error": "Zero offset in TABLE entry"
   },
   {
+    "name": "table_overlapping_entries",
+    "description": "two DIRECT4 entries pointing to the same heap offset (overlap)",
+    "schema": {
+      "version": 1,
+      "root": "Root",
+      "structs": {
+        "Root": {
+          "fields": [
+            {
+              "index": 0,
+              "name": "a",
+              "type": "u32"
+            },
+            {
+              "index": 1,
+              "name": "b",
+              "type": "u32"
+            }
+          ]
+        }
+      }
+    },
+    "store_key": "746573742d766563746f7273",
+    "root_digest": "fa3f61ea6ec82813f88ab6f46d6b2a1cc02a93628bbe47dd81d0b04ef58faaee",
+    "store": {
+      "fa3f61ea6ec82813f88ab6f46d6b2a1cc02a93628bbe47dd81d0b04ef58faaee": "0c0002000840084001020304"
+    },
+    "error": "Heap layout violation: overlapping offsets"
+  },
+  {
+    "name": "table_layout_gap",
+    "description": "gap between two DIRECT4 entries beyond mandatory padding",
+    "schema": {
+      "version": 1,
+      "root": "Root",
+      "structs": {
+        "Root": {
+          "fields": [
+            {
+              "index": 0,
+              "name": "a",
+              "type": "u32"
+            },
+            {
+              "index": 1,
+              "name": "b",
+              "type": "u32"
+            }
+          ]
+        }
+      }
+    },
+    "store_key": "746573742d766563746f7273",
+    "root_digest": "fbc65975de578026bc6152662332e123a1976905977a2961d5d8a65942eec8b1",
+    "store": {
+      "fbc65975de578026bc6152662332e123a1976905977a2961d5d8a65942eec8b1": "1400020008401040010203040000000005060708"
+    },
+    "error": "Heap layout violation: gap between entries"
+  },
+  {
+    "name": "table_trailing_padding",
+    "description": "DIRECT4 entry leaves 4 bytes of trailing padding at end of block",
+    "schema": {
+      "version": 1,
+      "root": "Root",
+      "structs": {
+        "Root": {
+          "fields": [
+            {
+              "index": 0,
+              "name": "x",
+              "type": "u32"
+            }
+          ]
+        }
+      }
+    },
+    "store_key": "746573742d766563746f7273",
+    "root_digest": "5edcf7d58b9787544e2c765ad8cdb45e3c9b8f89210708a2dbe42af512d41b05",
+    "store": {
+      "5edcf7d58b9787544e2c765ad8cdb45e3c9b8f89210708a2dbe42af512d41b05": "10000100084000000102030400000000"
+    },
+    "error": "Heap layout violation: trailing padding"
+  },
+  {
     "name": "data_too_small",
     "description": "DATA block with declared size 2 (minimum is 4, need room for header + elem_info)",
     "schema": {

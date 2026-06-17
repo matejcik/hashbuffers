@@ -137,7 +137,11 @@ Vector names: `inline_int`, `all_primitives`, `signed_negative`, `bool_field`, `
 ### Negative vectors (`negative.json`)
 Each vector has same shape plus `error` description. Test: `test_decode_fails` (decode must raise).
 
-Vector names: `reserved_header_bit`, `table_too_small`, `vtable_reserved_bits`, `entry_offset_oob`, `link_not_4_aligned`, `link_limit_zero`, `block_not_4_aligned`, `subblock_exceeds_parent`, `slots_bad_sentinel`, `slots_decreasing_offsets`, `links_reserved_nonzero`, `links_not_increasing`, `wrong_block_type`, `direct4_not_4_aligned`, `direct8_not_4_aligned`, `fixed_array_block_misaligned`, `data_align_power_reserved`, `data_elem_info_reserved_bit`
+Vector names: `reserved_header_bit`, `table_too_small`, `vtable_reserved_bits`, `entry_offset_oob`, `link_not_4_aligned`, `link_limit_zero`, `block_not_4_aligned`, `subblock_exceeds_parent`, `slots_bad_sentinel`, `slots_decreasing_offsets`, `links_reserved_nonzero`, `links_not_increasing`, `wrong_block_type`, `direct4_not_4_aligned`, `direct8_not_4_aligned`, `fixed_array_block_misaligned`, `data_align_power_reserved`, `data_elem_info_reserved_bit`, `table_overlapping_entries`, `table_layout_gap`, `table_trailing_padding`
+
+## TABLE Heap Layout Rule
+
+`TABLE` blocks require strict heap layout: pointer-type entries (`DIRECT4`, `DIRECT8`, `BLOCK`, `LINK`) must appear left-to-right in entry order, gap-free except mandatory 4-byte alignment padding, with the first entry at `align_up(heap_start, 4)` and the last entry's `offset + size` equal to block size. Enforced by `TableBlock._validate_heap_layout()`. `NULL`/`INLINE` entries don't occupy heap space and are skipped during the walk.
 
 ## Key Concepts Quick Reference
 
