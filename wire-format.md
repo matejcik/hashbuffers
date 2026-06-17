@@ -906,16 +906,16 @@ arrays), the writer packs them sequentially into `SLOTS` blocks, falling back to
 
 1. Start a new `SLOTS` block.
 2. For each element:
-   1. If the element fits in the current `SLOTS` block, append it.
+   1. If the element fits in the current block, append it.
    2. If it does not fit but *could* fit in an empty `SLOTS` block, seal the
       current block, start a new one, and append there.
-   3. If the element is too large to ever fit in a `SLOTS` block, seal the
-      current `SLOTS` block (if non-empty) and emit a `TABLE` block carrying the
-      oversized element as its only entry.
+   3. If the element is too large to ever fit in a `SLOTS` block:
+      1. Serialize the element as an arbitrary-size byte array.
+      2. If the current block is a `TABLE`, and can fit a `LINK` entry, append
+         to it a link to the newly created array.
+      3. Otherwise, seal the current block, start a new `TABLE` block, and
+         append the link there.
 3. Combine all produced blocks (both `SLOTS` and `TABLE`) into a link tree.
-
-Implementations MAY optimize utilization of the `TABLE` block from step (2.3) by
-packing subsequent elements into the same `TABLE` block.
 
 ## Canonical encoding
 
