@@ -910,33 +910,3 @@ Using a short-lived key for HMAC mitigates the risk, because it is no longer
 possible to keep replaying the same collision. An attacker would need to
 generate a new collision for every short-lived session, which we believe to be
 computationally infeasible.
-
-## Format variants
-
-Hashbuffers format as described in this spec could be denoted as `hashbuffers-13/32`,
-for 13-bit block size and 32-bit large array size.
-
-The following variations seem to make sense:
-
-* Very Large Arrays (`hashbuffers-13/64`): by modifying the `link` type to use a
-  64-bit `limit`, and tweaking the alignment requirements accordingly, it is
-  possible for the modified protocol to support arrays of up to 2^64 elements.
-
-* 29-bit sizes and offsets (`hashbuffers-29/64`): by converting `t16` type to
-  `t32` with 3 bits for `parameters` and 29 bits for `number`, it is possible
-  for the modified protocol to support individual blocks of up to 512 MiB in
-  size. With blocks this large, it makes little sense to keep the link limits
-  small -- typically you would go with 64-bit large arrays too.
-
-* Big-endian byte order (`hashbuffers-*-be`), if required by the platforms in
-  question.
-
-Variants that change the block size or link structure will have a different
-branching factor, and the maximum link tree depth may need to be adjusted
-accordingly. For `hashbuffers-13/64`, a 3-bit depth field cannot cover the full
-2^64 range, but depth 7 still allows approximately 3 × 10^18 elements (multiple
-exabytes of single-byte data), which should suffice in practice.
-
-Note that the format intentionally does not explicitly carry any of those
-parameters. The proposed variants are different instances of the format and
-cannot be used interchangeably; implementers must agree on the variant to use.
