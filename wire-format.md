@@ -593,18 +593,19 @@ heterogeneous n-tuples or fixed-size arrays. Custom types MUST have a fixed size
 and be built out of other fixed-size types.
 
 The size of a composite type MUST NOT be larger than the largest available size
-in a `TABLE` (excluding the block header, entry count, and one entry offset),
-that is, 8191 - 6 = 8185 bytes.
+in a `DATA` block (excluding the block header and one entry offset),
+that is, 8191 - 4 = 8187 bytes.
 
 The alignment requirement of a composite type is equal to the largest alignment
 of any of its components, that is, the largest inner primitive type. In a
 heterogeneous type, implementations MUST ensure that all individual sub-fields
 are correctly aligned.
 
-When a custom fixed-size type is a direct member of a `TABLE`, it can be stored as:
+When a custom fixed-size type is a direct member of a `TABLE`, it MUST be stored
+as, whichever applies first:
 
-* `DIRECT4` if its size is exactly 4
-* `DIRECT8` if its size is exactly 8
+* `DIRECT4` if its size is at most 4
+* `DIRECT8` if its size is at most 8
 * `BLOCK` embedding a `DATA` sub-block otherwise.
 
 When storing a fixed-size array as `DATA`, its `elem_size` is the element size,
@@ -629,7 +630,7 @@ SHOULD store it as a flat array of the innermost primitive type, with the total
 element count being the product of all dimensions. The application layer is
 responsible for reshaping the flat data into the appropriate dimensions.
 
-For example, a `[3][4]u32` is stored as a flat `DATA` array of 12 `u32`
+For example, a `u32[3][4]` is stored as a flat `DATA` array of 12 `u32`
 elements. A reader expecting this shape MUST verify that the element count is 12.
 
 **Fixed-size arrays as elements:** A fixed-size array of fixed-size elements is
@@ -779,13 +780,15 @@ more than one block is produced, the blocks are combined into a link tree.
 
 #### 1. Fixed-Size Primitives (`DATA`)
 
-If the array elements are of a fixed-size type, the array MUST be represented as
-a flat `DATA` array:
+If the array elements are of a fixed-size type that is smaller than a block, the
+array MUST be represented as a flat `DATA` array:
 
-- Serialize elements contiguously.
-- If the total size exceeds the block size limit, chunk the array into
-  block-sized `DATA` blocks and build a `LINKS` tree whose leaves are those
-  `DATA` blocks.
+1. Start a new `DATA` block.
+2. Add elements one by one.
+3. If adding the next element would exceed the block size, seal the current
+   block and add the element into a fresh `DATA` block.
+4. If more than one block is produced, build a `LINKS` tree over them.
+
 
 #### 2. Complex elements (`TABLE`)
 
