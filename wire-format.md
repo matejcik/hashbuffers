@@ -45,10 +45,7 @@ cryptographically sensitive information.
 
 Canonicalization is a non-goal, there are multiple equally valid representations
 of the same data. The format **commits to a particular representation** of a
-given data structure, valid for a single session (see [Hashing](#hashing)). Due
-to session-bound keys, re-encoding the same data at a later time will
-necessarily produce different bytes; as such, canonicalization would be of
-limited value.
+given data structure.
 
 ## Data types
 
@@ -83,7 +80,7 @@ Negative offsets are not supported.
 
 A link is a 36-byte structure:
 
-- `u8 digest[32]` — 32-byte HMAC-SHA256 digest of the pointed-to child block
+- `u8 digest[32]` — 32-byte SHA256 digest of the pointed-to child block
 - `u32 limit` — the exclusive upper bound index for the pointed-to content
 
 The `limit` denotes an upper bound (exclusive) of an index into the linked
@@ -92,6 +89,11 @@ In a `LINKS` block, this is the length of content from the start of the `LINKS`
 block up to and including this link.
 
 `limit == 0` is a reserved value and MUST be rejected.
+
+The `digest` is calculated as SHA256 of the exact byte representation of the
+child block. When following a link, the reader MUST verify that the digest of
+the child block matches the `digest` in the link, and reject the received block
+otherwise.
 
 ## Blocks
 
@@ -867,46 +869,3 @@ following the links and evicting blocks from memory as they are read. The reader
 can always retain just the root block of the entire structure, plus an index
 into a particular deep link tree, which gives it an ability to always reach the
 same place by re-starting from the root.
-
-## Hashing
-
-Links are defined as `HMAC-SHA256(key, message)`, where `message` is the raw
-bytes of the pointed-to block.
-
-The reader and writer need to agree on a shared value for `key`. The recommended
-scenario is as follows:
-
-1. At start of a session, reader randomly chooses a 32-byte `key` and sends it to
-   the writer.
-2. Writer encodes the data structure they wish to send into the wire format,
-   using `key` for all links.
-
-The meaning of "session" is left to the implementation. Typically, the session
-should be short-lived, on the order of minutes to hours. The lifetime of the key
-may even be limited to exchanging just the one data structure, re-keying for
-each new exchange.
-
-Every time the reader requests a block from the writer, they MUST verify that
-the HMAC of the block matches the link value, and reject the block if it doesn't.
-
-In a trusted environment, the reader and writer can pre-share a constant `key`
-value.
-
-### Rationale
-
-One motivating reason for this wire format is to enable a constrained device to
-access data structures much larger than its memory in a reliable manner. The
-device may request the same data block multiple times, as it evicts it from
-memory and accesses it again at a later time. Some security invariants rest on
-the assumption that any such read returns the exact same content.
-
-While SHA-256 is assumed to be collision resistant, it is nevertheless
-theoretically possible that a birthday-style attack (esp. if facilitated by a
-quantum computer) could find two different blocks that hash to the same value.
-If such two blocks were ever found, their collision could be repeatedly replayed
-for any user of this wire format.
-
-Using a short-lived key for HMAC mitigates the risk, because it is no longer
-possible to keep replaying the same collision. An attacker would need to
-generate a new collision for every short-lived session, which we believe to be
-computationally infeasible.
