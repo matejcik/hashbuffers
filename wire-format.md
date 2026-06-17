@@ -7,7 +7,7 @@ The purpose of Hashbuffers is to enable resource-constrained devices, such as
 hardware cryptographic signers, to reliably and efficiently access data
 structures much larger than their memory.
 
-The format splits the data structure into blocks with a maximum size of 8 KiB,
+The format splits the data structure into blocks with a maximum size of ~8 KiB,
 replacing large sub-structures with hash-based links to other blocks. A host
 device (usually in a writer role) serves as a block repository, which the
 constrained device (typically in a reader role) can query by hash.
@@ -84,16 +84,19 @@ A link is a 36-byte structure:
 - `u32 limit` — the exclusive upper bound index for the pointed-to content
 
 The `limit` denotes an upper bound (exclusive) of an index into the linked
-content. For a stand-alone link, this is identical to the length of the content.
-In a `LINKS` block, this is the length of content from the start of the `LINKS`
-block up to and including this link.
+content. For a `LINK` entry of a `TABLE`, this is identical to the element count
+of the content. In a `LINKS` block, this is the cumulative element count from
+the start of the `LINKS` block up to and including this link.
 
-`limit == 0` is a reserved value and MUST be rejected.
+Because it never makes sense to outlink blocks with no elements, `limit == 0`
+is a reserved value and MUST be rejected.
 
 The `digest` is calculated as SHA256 of the exact byte representation of the
-child block. When following a link, the reader MUST verify that the digest of
-the child block matches the `digest` in the link, and reject the received block
-otherwise.
+child block, that is, exactly `size` bytes of block content, starting with the
+block header.
+
+When following a link, the reader MUST verify that the digest of the child block
+matches the `digest` in the link, and reject the received block otherwise.
 
 ## Blocks
 
@@ -113,10 +116,9 @@ Where required, writers have to insert padding bytes to achieve the required ali
 
 The format supports primitive values with alignments 1, 2, and 4.
 
-
 Every block, when placed in memory or when used as a sub-block, MUST have
-alignment 4. It is recommended that readers align every top-level block to the
-platform's `max_align_t`, to account for possible future expansions.
+alignment 4. It is additionally recommended that readers align top-level blocks
+to the platform's `max_align_t`, to account for possible future expansions.
 
 #### A note on 8-byte primitives
 
@@ -138,6 +140,9 @@ size:
 - `type` 2 bits
 - `reserved` 1 bit
 - `size` 13 bits
+
+The `reserved` bit MUST be set to zero. Readers MUST reject blocks with non-zero
+value.
 
 The `size` includes the 2-byte block header itself. I.e., the maximum size of a
 block with header is 8191 bytes.
@@ -185,13 +190,13 @@ A minimum valid size of a `TABLE` block is 4, to fit the `entry_count` field.
 The following values are recognized for type tags of a table entry:
 
 - `0b000 NULL` - empty/absent entry
+- `0b001 INLINE` - integer value stored inline in the entry itself
 - `0b010 DIRECT4` - raw 4-byte primitive value (int or float) on the heap
 - `0b011 DIRECT8` - raw 8-byte primitive value (int or float) on the heap
-- `0b100 INLINE` - integer value stored inline in the entry itself
-- `0b101 BLOCK` - sub-block on the heap
-- `0b110 LINK` - raw link on the heap
+- `0b100 BLOCK` - sub-block on the heap
+- `0b101 LINK` - raw link on the heap
 
-Values `0b001` and `0b111` are reserved for future use.
+Values `0b110` and `0b111` are reserved for future use.
 
 All pointer-type entries (`DIRECT4`, `DIRECT8`, `BLOCK`, `LINK`) share the
 following requirements on `offset`:
@@ -211,30 +216,34 @@ Empty entry. In struct context, represents a field whose value was not set.
 The `offset` of a `NULL` entry SHOULD be 0, but implementations are free to
 ignore non-zero values.
 
-##### `0b010 DIRECT4` and `0b011 DIRECT8`
-
-`offset` points to bare primitive values (no header or delimiter) of size 4 or 8
-bytes on the heap.
-
-##### `0b100 INLINE`
+##### `0b001 INLINE`
 
 `offset` is directly interpreted as a 13-bit integer. No heap space is used.
 
 Schema specifies signedness; readers are responsible for sign-extending the value
 to the target type.
 
-##### `0b101 BLOCK`
+##### `0b010 DIRECT4` and `0b011 DIRECT8`
+
+`offset` points to bare primitive values (no header or delimiter) of size 4 or 8
+bytes on the heap.
+
+##### `0b100 BLOCK`
 
 `offset` points to a sub-block that has its own block header and is interpreted
 as a complete block.
 
-##### `0b110 LINK`
+##### `0b101 LINK`
 
 `offset` points to a bare link (no header or delimiter).
 
 The `limit` field is the count of elements in the linked array; however, "count
 of elements" can be schema-dependent. See [Links in TABLEs](#links-in-tables)
 for details.
+
+A schema-less reader does not need to interpret `limit`. It MUST still verify
+`limit != 0` (per the [Link](#link) section), but otherwise treats the value as
+opaque.
 
 #### Validation
 
@@ -247,7 +256,7 @@ Upon receiving a `TABLE` block, the reader MUST perform these validation steps:
 
 Set `cursor` to `heap_start`. Then, for each entry in order:
 
-1. The entry is not a reserved type (`0b001` or `0b111`).
+1. The entry is not a reserved type (`0b110` or `0b111`).
 2. For pointer-type entries (`DIRECT4`, `DIRECT8`, `BLOCK`, `LINK`):
    a. `offset % 4 == 0`
    b. set `next_entry` to `cursor` aligned up to the nearest multiple of 4
@@ -256,6 +265,8 @@ Set `cursor` to `heap_start`. Then, for each entry in order:
    e. update `cursor` to `offset + entry_size`.
 3. For `LINK`: the link's `limit` is not zero.
 4. For `BLOCK`: validate the sub-block at `offset` as a complete block.
+
+When all entries are processed, `cursor` MUST be equal to the block size.
 
 A block that fails any of these checks MUST be rejected.
 
@@ -290,7 +301,7 @@ structure:
   | 3             | Reserved  |
 
 - `reserved` 1 bit: MUST be zero. Reserved for future use.
-- `elem_size` 13 bits: unpadded element size in bytes.
+- `elem_size` 13 bits: unpadded element size in bytes. MUST NOT be zero.
 
 `DATA` blocks represent arrays of fixed-size elements. Element data is packed
 directly after `elem_info`, starting at offset 4. Together, `align_power` and
@@ -311,7 +322,8 @@ Upon receiving a `DATA` block, a reader MUST perform these validation steps:
 1. Block size is at least 4.
 2. `align_power` is 0, 1, or 2.
 3. The `reserved` bit of `elem_info` is zero.
-4. `size - 4` is a multiple of `stride`.
+4. `elem_size != 0`.
+5. `size - 4` is a multiple of `stride`.
 
 A schema-aware reader SHOULD additionally verify that the `elem_info` field
 matches the expected element size and alignment from the schema.
@@ -374,10 +386,10 @@ The `depth_field` has the following structure:
 - `reserved` 13 bits: all zero. Other values are reserved for future use.
 
 In a `LINKS` block, the meaning of the link’s `limit` field is a cumulative
-count of content up to and including the current link. This is to facilitate
-efficient binary search: an item with index `N` will be found under the link
-whose `limit` is the smallest such that `limit > N` (`limit` is exclusive so for
-`limit == N`, the item `N` will be under the next link).
+element count of the content up to and including the current link. This is to
+facilitate efficient binary search: an item with index `N` will be found under
+the link whose `limit` is the smallest such that `limit > N` (`limit` is
+exclusive so for `limit == N`, the item `N` will be under the next link).
 
 Example: For an inner block of 321 items divided into max 100-item sub-blocks,
 this would be the structure:
@@ -397,10 +409,12 @@ Upon receiving a `LINKS` block, the reader MUST check the following invariants:
 
 1. block size is at least 76
 2. `depth` is at most 4
-3. `reserved` bits of `depth_field` are zero
-4. `size - 4` is a multiple of link size (36 bytes)
-5. `limit` values are strictly increasing
-6. no `limit` is zero
+3. if the block is a child of another `LINKS` block, `depth` is strictly less
+   than the parent's `depth`
+4. `reserved` bits of `depth_field` are zero
+5. `size - 4` is a multiple of link size (36 bytes)
+6. `limit` values are strictly increasing
+7. no `limit` is zero
 
 Blocks that fail any of these invariants MUST be rejected.
 
@@ -510,10 +524,9 @@ an _index_ for each member of the struct, which will be its position in the tabl
 Indices have to be unique but do not have to be consecutive. Any gaps in the
 indices will be filled with `NULL` entries.
 
-Implementations MUST allow `TABLE`s that are longer than the expected number of
-struct members, to allow future extensions. Implementations MUST also allow
-`TABLE`s that are shorter; in that case, all missing members are assumed to be
-`NULL`.
+Readers MUST allow `TABLE`s that are longer than the expected number of struct
+members, to allow future extensions. Readers MUST also allow `TABLE`s that are
+shorter; in that case, all missing members are assumed to be `NULL`.
 
 Encoding-wise, every field is optional and can be `NULL`. Schema MAY impose a
 "required" constraint on some members; if such members are missing or `NULL`,
@@ -537,14 +550,15 @@ When using a `LINK` entry in a schema-aware `TABLE`, the `limit` field is as fol
 
 * If the pointed-to item is an array, the `limit` MUST be the count of elements
   in the array.
-* If the pointed-to item is a struct, the `limit` SHOULD be 1.
+* If the pointed-to item is a struct, the `limit` MUST be 1.
 * Implementations MAY define custom rules for custom fixed size types. In the
   absence of such rule, we recommend using `limit` of 1.
 
-Because `limit` of 0 is reserved, zero-length arrays MUST NOT be linked.
-Instead, they MUST be stored as a `BLOCK` containing an empty `DATA`, `SLOTS`,
-or `TABLE` block. (Schema MAY allow representing an empty array with a `NULL`
-entry.)
+Note that a zero-length array represented as `BLOCK` is always shorter than the
+size of a link: for either of `DATA`, `SLOTS`, or `TABLE`, the size of an empty
+block is exactly 4 bytes. As such, zero-length arrays MUST NOT be linked.
+
+Schema MAY allow representing an empty array with a `NULL` entry.
 
 ### Fixed-size types
 
@@ -733,7 +747,7 @@ that this is the case.
 ## Fitting
 
 When serializing a data structure, the writer must map the logical structure to
-physical blocks. Because the maximum block size is 8 KiB, large structures must
+physical blocks. Because the maximum block size is ~8 KiB, large structures must
 be split across multiple blocks joined by links. The process of deciding what
 fits in the current block and what gets externalized is called _fitting_.
 
