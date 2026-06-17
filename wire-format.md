@@ -707,9 +707,20 @@ array whose each element is a sub-array.
 
 #### Dictionaries
 
-One option for storing dictionaries is to use two struct members: a `keys` array
-and a `values` array. They need to be the same size, but they may be of
-different types and stored differently.
+The following is a draft of a "keyed array" concept:
+
+Values in a keyed array are sorted by their key, which is either stand-alone or
+calculated from the value. The array is then stored as a tree.
+
+A _keyed array node_ is a `TABLE` with:
+
+* the first member being a special indicator value,
+* the remaining members are a sequence of key-link pairs, that is, member N is a
+  key belonging to link member N+1.
+
+When looking up a value by key, the reader performs a binary search on the keys
+of the current node, then descends and repeats until it locates the leaf with
+the value.
 
 #### Tagged unions
 
