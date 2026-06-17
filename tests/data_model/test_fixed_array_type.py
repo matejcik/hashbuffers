@@ -108,6 +108,7 @@ class TestFixedArrayTypeDecode:
         link_bytes = Link(digest, 3).encode()
         heap_start = TableBlock.heap_start(1)
         table = TableBlock.build(
+            0,
             [TableEntryRaw(TableEntryType.LINK, heap_start)],
             link_bytes,
         )
@@ -123,6 +124,7 @@ class TestFixedArrayTypeDecode:
         link_bytes = Link(digest, 99).encode()  # wrong limit
         heap_start = TableBlock.heap_start(1)
         table = TableBlock.build(
+            0,
             [TableEntryRaw(TableEntryType.LINK, heap_start)],
             link_bytes,
         )
@@ -139,6 +141,7 @@ class TestFixedArrayTypeDecode:
         link_bytes = Link(digest, 1).encode()
         heap_start = TableBlock.heap_start(1)
         table = TableBlock.build(
+            0,
             [TableEntryRaw(TableEntryType.LINK, heap_start)],
             link_bytes,
         )
@@ -148,6 +151,6 @@ class TestFixedArrayTypeDecode:
     def test_decode_inline_raises(self, store):
         """INLINE entry type should raise for a fixed array."""
         fa = FixedArrayType(U32, 1)
-        table = TableBlock.build([TableEntryRaw(TableEntryType.INLINE, 42)], b"")
+        table = TableBlock.build(0, [TableEntryRaw(TableEntryType.INLINE, 42)], b"")
         with pytest.raises(ValueError, match="Could not resolve entry to block"):
             fa.decode(table[0], store)

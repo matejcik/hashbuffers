@@ -457,7 +457,7 @@ def build_table_array(elements: t.Sequence[TableEntry], store: BlockStore) -> Bl
     when possible, fall back to LINK for elements too large to ever embed.
     """
     if not elements:
-        return TableBlock.build([], b"")
+        return TableBlock.build(0, [], b"")
 
     result_blocks: list[Block] = []
     current_table = Table([])

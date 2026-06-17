@@ -85,7 +85,7 @@ def _hb_type_for_field(field: "protobuf.Field") -> FieldType[t.Any]:
 def _serialize_entry(msg: "protobuf.MessageType", store: BlockStore) -> BlockEntry:
     mtype = msg.__class__
     if not mtype.FIELDS:
-        table = TableBlock.build([], b"")
+        table = TableBlock.build(0, [], b"")
         return BlockEntry(table)
 
     entries: dict[int, TableEntry] = {}

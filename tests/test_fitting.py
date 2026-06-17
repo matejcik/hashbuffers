@@ -6,6 +6,7 @@ from hashbuffers.codec import (
     SIZE_MAX,
     DataBlock,
     Link,
+    TableBlock,
     TableEntry,
 )
 from hashbuffers.codec.table import (
@@ -183,3 +184,32 @@ class TestFitTable:
         block = table.build(store)
         assert block.vtable[0].type == TableEntryType.LINK
         assert block.vtable[1].type == TableEntryType.LINK
+
+
+class TestNestingDepth:
+    def test_embedding_increments_depth(self, store):
+        """Each embedded TABLE bumps the enclosing block's depth by one."""
+        block = TableBlock.build(0, [], b"")
+        assert block.depth == 0
+        for expected in range(1, 8):
+            block = Table([BlockEntry(block)]).build(store)
+            assert block.depth == expected
+        # 8 levels embedded (depth 0..7); this is the maximum
+        assert block.depth == TableBlock.DEPTH_MAX
+
+    def test_outlinks_at_depth_limit(self, store):
+        """Embedding a depth-7 TABLE is forced to a LINK, resetting depth to 0."""
+        block = TableBlock.build(0, [], b"")
+        for _ in range(7):
+            block = Table([BlockEntry(block)]).build(store)
+        assert block.depth == 7
+
+        # embedding this would make depth 8, so fit() must externalize it instead
+        outer = Table([BlockEntry(block)]).build(store)
+        assert outer.depth == 0
+        assert outer.vtable[0].type == TableEntryType.LINK
+        outer.validate()
+        # the depth-7 subtree (> 36 bytes) was stored as a separate block
+        entry = outer[0]
+        assert isinstance(entry, LinkEntry)
+        assert store.fetch(entry.link.digest).depth == 7

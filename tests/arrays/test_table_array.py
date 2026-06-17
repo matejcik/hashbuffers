@@ -43,7 +43,7 @@ class TestTableArrayTypeChecks:
 class TestTableArrayEntryToElement:
     def test_link_entry_fetches(self, store):
         """entry_to_element should fetch blocks via store for Link entries."""
-        inner = TableBlock.build([], b"")
+        inner = TableBlock.build(0, [], b"")
         digest = store.store(inner)
         link = Link(digest, 1)
 
@@ -54,7 +54,7 @@ class TestTableArrayEntryToElement:
 
     def test_block_entry_passthrough(self, store):
         """entry_to_element should return Block entries directly."""
-        block = TableBlock.build([], b"")
+        block = TableBlock.build(0, [], b"")
         arr = TableArray.__new__(TableArray)
         arr.store = store
         result = arr.entry_to_element(block)

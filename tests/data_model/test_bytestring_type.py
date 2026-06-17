@@ -18,7 +18,7 @@ class TestBytestringType:
         assert result == b"hello"
 
     def test_decode_null(self):
-        table = TableBlock.build([TableEntryRaw(TableEntryType.NULL, 0)], b"")
+        table = TableBlock.build(0, [TableEntryRaw(TableEntryType.NULL, 0)], b"")
         assert isinstance(table[0], NullEntry)
 
     def test_decode_link(self, store):
@@ -31,6 +31,7 @@ class TestBytestringType:
         link_bytes = Link(digest, 1).encode()
         heap_start = TableBlock.heap_start(1)
         table = TableBlock.build(
+            0,
             [TableEntryRaw(TableEntryType.LINK, heap_start)],
             link_bytes,
         )

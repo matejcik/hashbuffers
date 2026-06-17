@@ -15,7 +15,7 @@ def _make_outer_with_inner_link(store) -> bytes:
         TableEntryRaw(TableEntryType.NULL, 0),
         TableEntryRaw(TableEntryType.LINK, 8),
     ]
-    table = TableBlock.build(vtable, link.encode())
+    table = TableBlock.build(0, vtable, link.encode())
     return table.encode()
 
 

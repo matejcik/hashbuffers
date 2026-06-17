@@ -23,7 +23,7 @@ Hashbuffers is a content-addressed wire format that splits data into ≤8 KiB bl
 ### `src/hashbuffers/codec.py`
 Core binary format. Block types as an enum (`TABLE=0, DATA=1, SLOTS=2, LINKS=3`). Each block has `encode()`, `decode()`, `validate()`. Key constants: `SIZE_MAX = 0x1FFF` (8191).
 
-- `TableBlock` — vtable (list of `VTableEntry`) + heap bytes. VTable entry types: `NULL`, `INLINE`, `DIRECT4`, `DIRECT8`, `BLOCK`, `LINK` (`0b110` and `0b111` reserved)
+- `TableBlock` — vtable (list of `VTableEntry`) + heap bytes. VTable entry types: `NULL`, `INLINE`, `DIRECT4`, `DIRECT8`, `BLOCK`, `LINK` (`0b110` and `0b111` reserved). Has a `depth` field (the 3 `entry_count` flag bits, max `DEPTH_MAX=7` → 8 levels) bounding embedded sub-table nesting; enforced by a strict-decrease check (`child.depth < parent.depth`) on embedded `BLOCK` sub-tables, peeked from the sub-block header before recursing
 - `DataBlock` — self-describing flat array: has `elem_size` and `elem_align` fields in an `elem_info` t16 header. Used for primitive arrays and bytestrings
 - `SlotsBlock` — variable-length entries (offsets array + heap), used for bytestring arrays
 - `LinksBlock` — array of `Link` (digest + cumulative limit), used for link trees. Has `depth` field (3 bits, max `DEPTH_MAX=4`) bounding tree traversal depth, plus 13 reserved bits. Minimum 2 links.
@@ -137,7 +137,7 @@ Vector names: `inline_int`, `all_primitives`, `signed_negative`, `bool_field`, `
 ### Negative vectors (`negative.json`)
 Each vector has same shape plus `error` description. Test: `test_decode_fails` (decode must raise).
 
-Vector names: `reserved_header_bit`, `table_too_small`, `vtable_reserved_bits`, `entry_offset_oob`, `link_not_4_aligned`, `link_limit_zero`, `block_not_4_aligned`, `subblock_exceeds_parent`, `slots_bad_sentinel`, `slots_decreasing_offsets`, `links_reserved_nonzero`, `links_not_increasing`, `wrong_block_type`, `direct4_not_4_aligned`, `direct8_not_4_aligned`, `fixed_array_block_misaligned`, `data_align_power_reserved`, `data_elem_info_reserved_bit`, `table_overlapping_entries`, `table_layout_gap`, `table_trailing_padding`
+Vector names: `reserved_header_bit`, `table_too_small`, `table_depth_violation`, `entry_offset_oob`, `link_not_4_aligned`, `link_limit_zero`, `block_not_4_aligned`, `subblock_exceeds_parent`, `slots_bad_sentinel`, `slots_decreasing_offsets`, `links_reserved_nonzero`, `links_not_increasing`, `wrong_block_type`, `direct4_not_4_aligned`, `direct8_not_4_aligned`, `fixed_array_block_misaligned`, `data_align_power_reserved`, `data_elem_info_reserved_bit`, `table_overlapping_entries`, `table_layout_gap`, `table_trailing_padding`
 
 ## TABLE Heap Layout Rule
 
@@ -151,6 +151,7 @@ Vector names: `reserved_header_bit`, `table_too_small`, `vtable_reserved_bits`, 
 - **Link entry**: 36-byte hash reference to an external block
 - **Outlink**: converting an embedded block to a link when it doesn't fit
 - **Link tree**: recursive `LinksBlock` structure for arrays > 8 KiB. Limits are cumulative. Max depth 4 (5 levels of LINKS blocks), enforced by depth countdown field.
+- **TABLE nesting depth**: embedded (`BLOCK`) sub-tables are bounded by a 3-bit `depth` countdown in `entry_count` (max 7 → 8 levels). `fitting.Table.fit()` outlinks any embedded depth-7 child (always ≥ 60 B, so a legal link target); `Table.build()` computes `depth = 1 + max(child depths)`. Deeper logical nesting is broken across blocks by `LINK`s, each resetting the budget.
 - **FixedArray**: known count of fixed-size elements in a single DATA block
 - **DataArray**: variable count of fixed-size elements, possibly in a link tree
 - **BytestringArray**: variable-length entries via SLOTS blocks, possibly in a link tree

@@ -48,9 +48,22 @@ class Table:
     def fit(self, store: BlockStore) -> None:
         """Resolve which fields stay on the heap and which become links.
 
-        Outlinks the largest outlinkable BlockEntry whenever the block is full,
-        until either everything fits or no further outlinks are possible.
+        First, mandatorily externalize any BLOCK entry embedding a depth-7 TABLE:
+        embedding it would push this block to depth 8, past the nesting-depth
+        limit. Such a sub-table is always larger than a link, so this never
+        conflicts with the small-value rule. Then outlink the largest outlinkable
+        BlockEntry whenever the block is still over the size limit, until either
+        everything fits or no further outlinks are possible.
         """
+        # mandatory: externalize embedded TABLEs already at the maximum depth
+        for i, entry in enumerate(self.entries):
+            if (
+                isinstance(entry, BlockEntry)
+                and isinstance(entry.block, TableBlock)
+                and entry.block.depth >= TableBlock.DEPTH_MAX
+            ):
+                self.entries[i] = outlink(entry, store)
+
         # identify entries that can be outlinked
         outlinkable = [
             (i, e) for i, e in enumerate(self.entries) if e.size() > Link.SIZE
@@ -78,7 +91,10 @@ class Table:
         cursor = TableBlock.heap_start(len(self.entries))
         vtable = []
         heap = bytearray()
+        depth = 0
         for entry in self.entries:
+            if isinstance(entry, BlockEntry) and isinstance(entry.block, TableBlock):
+                depth = max(depth, entry.block.depth + 1)
             next_entry = align_up(cursor, 4)
             vtable.append(entry.to_entry_raw(next_entry))
             if entry.size() == 0:
@@ -88,7 +104,7 @@ class Table:
             heap.extend(entry.encode())
             cursor += padding + entry.size()
 
-        return TableBlock.build(vtable, bytes(heap))
+        return TableBlock.build(depth, vtable, bytes(heap))
 
     def build_entry(self, store: BlockStore) -> BlockEntry:
         block = self.build(store)

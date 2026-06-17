@@ -34,7 +34,7 @@ class TestDecodeErrors:
 
     def test_reserved_entry_type(self, store):
         """TABLE with a reserved entry type (0b110) should be rejected."""
-        valid = TableBlock.build([TableEntryRaw(TableEntryType.NULL, 0)], b"")
+        valid = TableBlock.build(0, [TableEntryRaw(TableEntryType.NULL, 0)], b"")
         encoded = bytearray(valid.encode())
         # Mutate entry at bytes 4-5 to reserved type 0b110
         entry_val = (0b110 << 13) | 0
@@ -50,7 +50,7 @@ class TestDecodeErrors:
             TableEntryRaw(TableEntryType.LINK, 8),
             TableEntryRaw(TableEntryType.NULL, 0),
         ]
-        table = TableBlock.build(vtable, link_bytes)
+        table = TableBlock.build(0, vtable, link_bytes)
         encoded = table.encode()
         decoded = Outer.decode(encoded, store)
         with pytest.raises(KeyError):
@@ -60,7 +60,7 @@ class TestDecodeErrors:
         """Nested BLOCK with garbage data should fail validation."""
         garbage = b"\xff" * 20
         vtable = [TableEntryRaw(TableEntryType.BLOCK, 6)]
-        table = TableBlock.build(vtable, garbage)
+        table = TableBlock.build(0, vtable, garbage)
         encoded = table._encode_without_validation()
         with pytest.raises((ValueError, IOError)):
             Outer.decode(encoded, store)
@@ -73,7 +73,7 @@ class TestDecodeErrors:
             TableEntryRaw(TableEntryType.BLOCK, 8),
             TableEntryRaw(TableEntryType.NULL, 0),
         ]
-        table = TableBlock.build(vtable, slots)
+        table = TableBlock.build(0, vtable, slots)
         encoded = table.encode()
         with pytest.raises(ValueError, match="Expected DATA leaf"):
             decoded = ArrayStruct.decode(encoded, store)
@@ -87,7 +87,7 @@ class TestDecodeErrors:
             TableEntryRaw(TableEntryType.NULL, 0),  # name (required)
             TableEntryRaw(TableEntryType.INLINE, 42),  # value
         ]
-        table = TableBlock.build(vtable, b"")
+        table = TableBlock.build(0, vtable, b"")
         encoded = table.encode()
         with pytest.raises(ValueError, match="Required field"):
             RequiredStruct.decode(encoded, store)
@@ -95,7 +95,7 @@ class TestDecodeErrors:
     def test_required_field_missing_from_short_table(self, store):
         """Required field missing from a short TABLE should raise."""
         vtable = []
-        table = TableBlock.build(vtable, b"")
+        table = TableBlock.build(0, vtable, b"")
         encoded = table.encode()
         with pytest.raises(ValueError, match="Required field"):
             RequiredStruct.decode(encoded, store)
@@ -111,7 +111,7 @@ class TestDecodeForwardCompat:
             TableEntryRaw(TableEntryType.NULL, 0),
             TableEntryRaw(TableEntryType.NULL, 0),
         ]
-        table = TableBlock.build(vtable, b"")
+        table = TableBlock.build(0, vtable, b"")
         decoded = SimpleStruct.decode(table.encode(), store)
         assert decoded.x == 42
         assert decoded.y == 7
@@ -119,7 +119,7 @@ class TestDecodeForwardCompat:
     def test_shorter_table_than_schema(self, store):
         """TABLE shorter than schema: missing fields become None."""
         vtable = [TableEntryRaw(TableEntryType.INLINE, 42)]
-        table = TableBlock.build(vtable, b"")
+        table = TableBlock.build(0, vtable, b"")
         decoded = SimpleStruct.decode(table.encode(), store)
         assert decoded.x == 42
         assert decoded.y is None

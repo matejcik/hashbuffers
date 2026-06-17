@@ -15,17 +15,22 @@ from .table import TableBlock as TableBlock
 from .table import TableEntry as TableEntry
 
 
+def get_decoder_class(block_type: BlockType) -> type[Block]:
+    if block_type == BlockType.TABLE:
+        return TableBlock
+    if block_type == BlockType.DATA:
+        return DataBlock
+    if block_type == BlockType.SLOTS:
+        return SlotsBlock
+    if block_type == BlockType.LINKS:
+        return LinksBlock
+    raise ValueError(f"Unknown block type: {block_type}")
+
+
 def decode_block(data: bytes, exact: bool = True) -> Block:
     header = Reader(data).read_exact(2)
     block_type, size = BlockType.decode(header)
     if not exact:
         data = data[:size]
-    if block_type == BlockType.TABLE:
-        return TableBlock.decode(data)
-    if block_type == BlockType.DATA:
-        return DataBlock.decode(data)
-    if block_type == BlockType.SLOTS:
-        return SlotsBlock.decode(data)
-    if block_type == BlockType.LINKS:
-        return LinksBlock.decode(data)
-    raise ValueError(f"Unknown block type: {block_type}")
+    cls = get_decoder_class(block_type)
+    return cls.decode(data)

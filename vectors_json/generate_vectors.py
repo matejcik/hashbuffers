@@ -600,18 +600,21 @@ def gen_negative() -> list[dict[str, t.Any]]:
         )
     )
 
-    # 3. vtable_reserved_bits: non-zero reserved bits in vtable header
-    # Build a TABLE where the vtable header has parameters != 0
-    hdr_bytes = BlockType.TABLE.encode(6)  # header(2) + vtable_hdr(2) + 1 entry(2)
-    vtable_hdr = Tagged16(0b001, 1).encode()  # reserved bits set, 1 entry
-    entry = TableEntryRaw(TableEntryType.NULL, 0).encode()
+    # 3. table_depth_violation: embedded TABLE whose depth is not strictly less
+    # than the enclosing TABLE's depth. Parent has depth 0 (the 3 depth bits of
+    # its entry_count are zero) and embeds a depth-0 child TABLE, so the
+    # strict-decrease invariant (child.depth < parent.depth) is violated.
+    child = BlockType.TABLE.encode(4) + Tagged16(0, 0).encode()  # empty child, depth 0
+    # one BLOCK entry: heap_start = 6, so the 4-aligned child sits at offset 8
+    parent_heap = b"\x00\x00" + child
+    parent = build_table_bytes([TableEntryRaw(TableEntryType.BLOCK, 8)], parent_heap)
     vectors.append(
         negative(
-            "vtable_reserved_bits",
-            "TABLE vtable header has non-zero reserved bits",
+            "table_depth_violation",
+            "Embedded TABLE depth is not strictly less than the enclosing TABLE",
             SIMPLE_SCHEMA,
-            hdr_bytes + vtable_hdr + entry,
-            "Reserved bits in TABLE vtable header are not zero",
+            parent,
+            "Embedded TABLE depth is not less than enclosing TABLE depth",
         )
     )
 

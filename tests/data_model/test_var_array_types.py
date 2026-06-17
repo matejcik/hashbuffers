@@ -26,7 +26,7 @@ class TestDataArrayType:
 
     def test_decode_null(self, store):
         dat = DataArrayType(U32)
-        table = TableBlock.build([TableEntryRaw(TableEntryType.NULL, 0)], b"")
+        table = TableBlock.build(0, [TableEntryRaw(TableEntryType.NULL, 0)], b"")
         assert isinstance(table[0], NullEntry)
 
     def test_count_mismatch_raises(self, store):
@@ -43,6 +43,7 @@ class TestDataArrayType:
         link_bytes = Link(digest, 3).encode()
         heap_start = TableBlock.heap_start(1)
         table = TableBlock.build(
+            0,
             [TableEntryRaw(TableEntryType.LINK, heap_start)],
             link_bytes,
         )
@@ -59,6 +60,7 @@ class TestDataArrayType:
         link_bytes = Link(digest, 2).encode()
         heap_start = TableBlock.heap_start(1)
         table = TableBlock.build(
+            0,
             [TableEntryRaw(TableEntryType.LINK, heap_start)],
             link_bytes,
         )

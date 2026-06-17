@@ -276,6 +276,18 @@ class BlockEntry(TableEntry):
 
     @classmethod
     def validate(cls, table: TableBlock, entry_raw: TableEntryRaw) -> None:
+        from . import get_decoder_class
+
+        assert entry_raw.type == TableEntryType.BLOCK
+        data = table.get_heap_data(entry_raw.offset)
+        block_type, size = BlockType.decode(data[:2])
+        decoder = get_decoder_class(block_type)
+        block = decoder._decode_without_validation(data[:size])
+        if isinstance(block, TableBlock) and block.depth >= table.depth:
+            raise ValueError(
+                f"Embedded TABLE depth {block.depth} is not less than "
+                f"enclosing TABLE depth {table.depth}"
+            )
         cls.from_table(table, entry_raw).block.validate()
 
     def encode(self) -> bytes:
@@ -285,13 +297,14 @@ class BlockEntry(TableEntry):
 @dataclass
 class TableBlock(Block):
     size: int
+    depth: int
     vtable: list[TableEntryRaw]
     heap: bytes
 
-    reserved_bits: int = 0
-
     BLOCK_TYPE = BlockType.TABLE
 
+    # maximum nesting depth of embedded TABLE sub-blocks (3-bit countdown field)
+    DEPTH_MAX: t.ClassVar[int] = 7
     # block header + vtable header + one entry = 6 bytes overhead
     HEAP_MAX_SIZE: t.ClassVar[int] = SIZE_MAX - 6
     ENTRY_ALIGNMENT: t.ClassVar[int] = 4
@@ -303,8 +316,8 @@ class TableBlock(Block):
         return len(self.vtable)
 
     @classmethod
-    def build(cls, vtable: list[TableEntryRaw], heap: bytes) -> t.Self:
-        new = cls(BlockType.TABLE, 0, vtable, heap)
+    def build(cls, depth: int, vtable: list[TableEntryRaw], heap: bytes) -> t.Self:
+        new = cls(BlockType.TABLE, 0, depth, vtable, heap)
         new.size = new.compute_size()
         return new
 
@@ -323,7 +336,7 @@ class TableBlock(Block):
 
     def _encode_without_validation(self) -> bytes:
         w = self._start_encode()
-        vtable_header = Tagged16(0, len(self.vtable))
+        vtable_header = Tagged16(self.depth, len(self.vtable))
         w.write(vtable_header.encode())
         for entry in self.vtable:
             w.write(entry.encode())
@@ -368,8 +381,10 @@ class TableBlock(Block):
         heap_start = self.heap_start(len(self.vtable))
         if self.size < 4:
             raise ValueError("TABLE block must be at least 4 bytes")
-        if self.reserved_bits != 0:
-            raise ValueError(f"Reserved bits {self.reserved_bits} are not zero")
+        if self.depth > self.DEPTH_MAX:
+            raise ValueError(
+                f"TABLE depth {self.depth} exceeds maximum {self.DEPTH_MAX}"
+            )
         if heap_start > self.size:
             raise ValueError(
                 f"Entry count overflows block: heap_start {heap_start} > size {self.size}"
@@ -389,7 +404,7 @@ class TableBlock(Block):
     def _decode_without_validation(cls, data: bytes) -> t.Self:
         r, size = cls._start_decode(data)
         vtable_header = Tagged16.decode(r.read_exact(2))
-        reserved_bits = vtable_header.parameters
+        depth = vtable_header.parameters
         vtable_r = r.child(vtable_header.number * 2)
         vtable = [
             TableEntryRaw.decode(vtable_r.read_exact(2))
@@ -398,7 +413,7 @@ class TableBlock(Block):
         vtable_r.done()
         heap = r.read_until(size)
         r.done()
-        return cls(cls.BLOCK_TYPE, size, vtable, heap, reserved_bits=reserved_bits)
+        return cls(cls.BLOCK_TYPE, size, depth, vtable, heap)
 
     def __len__(self) -> int:
         return self.element_count()

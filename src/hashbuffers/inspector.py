@@ -213,7 +213,7 @@ def _decode_table_lenient(data: bytes) -> TableBlock:
     header = Tagged16.decode(r.read_exact(2))
     size = header.number
     vtable_header = Tagged16.decode(r.read_exact(2))
-    reserved_bits = vtable_header.parameters
+    depth = vtable_header.parameters
     count = vtable_header.number
     vtable: list[TableEntryRaw] = []
     for _ in range(count):
@@ -225,7 +225,7 @@ def _decode_table_lenient(data: bytes) -> TableBlock:
         vtable.append(TableEntryRaw(entry_type, tagged.number))  # type: ignore[arg-type]
     heap_start = 4 + 2 * count
     heap = data[heap_start:size] if size <= len(data) else data[heap_start:]
-    return TableBlock(BlockType.TABLE, size, vtable, heap, reserved_bits=reserved_bits)
+    return TableBlock(BlockType.TABLE, size, depth, vtable, heap)
 
 
 def _inspect_table(data: bytes, result: InspectionResult) -> dict[str, t.Any]:
@@ -242,6 +242,7 @@ def _inspect_table(data: bytes, result: InspectionResult) -> dict[str, t.Any]:
             raise ValueError(f"Could not parse TABLE structure: {e}") from e
 
     heap_start = table.heap_start(len(table.vtable))
+    details["depth"] = table.depth
 
     # Format vtable entries
     vtable_strs = []

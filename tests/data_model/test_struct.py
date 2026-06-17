@@ -113,7 +113,7 @@ class TestStructTypeDecode:
         link_bytes = Link(digest, 1).encode()
         heap_start = TableBlock.heap_start(1)
         parent = TableBlock.build(
-            [TableEntryRaw(TableEntryType.LINK, heap_start)], link_bytes
+            0, [TableEntryRaw(TableEntryType.LINK, heap_start)], link_bytes
         )
         result = inner_st.decode(parent[0], store)
         assert result is not None
@@ -132,7 +132,7 @@ class TestStructTypeDecode:
         link_bytes = Link(digest, 5).encode()
         heap_start = TableBlock.heap_start(1)
         table = TableBlock.build(
-            [TableEntryRaw(TableEntryType.LINK, heap_start)], link_bytes
+            0, [TableEntryRaw(TableEntryType.LINK, heap_start)], link_bytes
         )
         with pytest.raises(ValueError, match="Expected LINK with limit 1"):
             st.decode(table[0], store)

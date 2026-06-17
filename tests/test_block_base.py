@@ -44,7 +44,7 @@ def test_decode_block_roundtrip_data():
 
 
 def test_decode_block_roundtrip_table():
-    table = TableBlock.build([TableEntryRaw(TableEntryType.NULL, 0)], b"").encode()
+    table = TableBlock.build(0, [TableEntryRaw(TableEntryType.NULL, 0)], b"").encode()
     block = decode_block(table)
     assert isinstance(block, TableBlock)
 

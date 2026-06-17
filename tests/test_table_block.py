@@ -8,7 +8,6 @@ from hashbuffers.codec import (
     DataBlock,
     Link,
     TableBlock,
-    Tagged16,
 )
 from hashbuffers.codec.table import (
     NULL_ENTRY,
@@ -30,7 +29,7 @@ def test_encode_decode_table_block():
         TableEntryRaw(TableEntryType.DIRECT8, 12),
     ]
     heap = b"\x00\x00" + b"datadata"
-    encoded = TableBlock.build(vtable, heap).encode()
+    encoded = TableBlock.build(0, vtable, heap).encode()
     block = TableBlock.decode(encoded)
     assert len(block.vtable) == len(vtable)
     assert block.vtable[0].type == TableEntryType.INLINE
@@ -42,7 +41,7 @@ def test_table_block_exceeds_max_size():
     vtable = []
     heap = b"A" * (SIZE_MAX - 2)
     with pytest.raises(ValueError, match="out of bounds"):
-        TableBlock.build(vtable, heap).validate()
+        TableBlock.build(0, vtable, heap).validate()
 
 
 def test_sign_extend_13bit():
@@ -56,6 +55,7 @@ def test_sign_extend_13bit():
 def test_decode_rejects_reserved_vtable_types():
     """Table decode must reject vtable entries with reserved type tags 0b110, 0b111."""
     valid = TableBlock.build(
+        0,
         [TableEntryRaw(TableEntryType.NULL, 0)],
         b"",
     )
@@ -72,7 +72,7 @@ def test_decode_rejects_reserved_vtable_types():
 
 def test_empty_table_vtable():
     """Table with empty vtable is valid."""
-    block = TableBlock.build([], b"")
+    block = TableBlock.build(0, [], b"")
     decoded = TableBlock.decode(block.encode())
     assert decoded.vtable == []
     assert decoded.heap == b""
@@ -80,7 +80,7 @@ def test_empty_table_vtable():
 
 def test_decode_rejects_trailing_data():
     """decode() must reject input with unparsed trailing bytes."""
-    encoded = TableBlock.build([TableEntryRaw(TableEntryType.NULL, 0)], b"").encode()
+    encoded = TableBlock.build(0, [TableEntryRaw(TableEntryType.NULL, 0)], b"").encode()
     with pytest.raises(IOError, match="Unparsed trailing data"):
         TableBlock.decode(encoded + b"x")
 
@@ -91,6 +91,7 @@ def test_rejects_overlapping_entries():
     block = TableBlock(
         BlockType.TABLE,
         16,
+        0,
         [
             TableEntryRaw(TableEntryType.DIRECT4, 8),
             TableEntryRaw(TableEntryType.DIRECT4, 8),
@@ -107,6 +108,7 @@ def test_rejects_decreasing_offsets():
     block = TableBlock(
         BlockType.TABLE,
         16,
+        0,
         [
             TableEntryRaw(TableEntryType.DIRECT4, 12),
             TableEntryRaw(TableEntryType.DIRECT4, 8),
@@ -125,6 +127,7 @@ def test_rejects_gap_between_entries():
     block = TableBlock(
         BlockType.TABLE,
         20,
+        0,
         [
             TableEntryRaw(TableEntryType.DIRECT4, 8),
             TableEntryRaw(TableEntryType.DIRECT4, 16),
@@ -141,6 +144,7 @@ def test_rejects_trailing_padding():
     block = TableBlock(
         BlockType.TABLE,
         16,
+        0,
         [TableEntryRaw(TableEntryType.DIRECT4, 8)],
         b"\x00\x00\x01\x02\x03\x04\x00\x00\x00\x00",
     )
@@ -156,6 +160,7 @@ def test_rejects_wrong_first_offset():
     block = TableBlock(
         BlockType.TABLE,
         16,
+        0,
         [TableEntryRaw(TableEntryType.DIRECT4, 12)],
         b"\x00\x00\x00\x00\x00\x00\x01\x02\x03\x04",
     )
@@ -170,6 +175,7 @@ def test_get_int_direct4_u32():
     heap = b"\x00\x00" + value.to_bytes(4, "little")  # 2 bytes padding for 4-alignment
     # heap_start for 1 entry = 6, so offset 8 is 4-aligned
     block = TableBlock.build(
+        0,
         [TableEntryRaw(TableEntryType.DIRECT4, 8)],
         heap,
     )
@@ -182,6 +188,7 @@ def test_get_int_direct8_u64():
     # heap_start for 1 entry = 6, need 8-aligned offset = 8
     heap = b"\x00\x00" + value.to_bytes(8, "little")
     block = TableBlock.build(
+        0,
         [TableEntryRaw(TableEntryType.DIRECT8, 8)],
         heap,
     )
@@ -193,6 +200,7 @@ def test_get_int_rejects_oversized_direct8_for_u32():
     value = 0xDEAD_BEEF
     heap = b"\x00\x00" + value.to_bytes(8, "little")
     block = TableBlock.build(
+        0,
         [TableEntryRaw(TableEntryType.DIRECT8, 8)],
         heap,
     )
@@ -204,6 +212,7 @@ def test_get_int_rejects_oversized_direct4_for_u8():
     """DIRECT4 must be rejected for a u8 field."""
     heap = b"\x00\x00" + b"\x05\x00\x00\x00"
     block = TableBlock.build(
+        0,
         [TableEntryRaw(TableEntryType.DIRECT4, 8)],
         heap,
     )
@@ -215,12 +224,14 @@ def test_get_int_signed_inline():
     """Signed INLINE integer is sign-extended correctly."""
     # -1 in 13 bits is 0x1FFF
     block = TableBlock.build(
+        0,
         [TableEntryRaw(TableEntryType.INLINE, 0x1FFF)],
         b"",
     )
     assert block[0].to_int(2, True) == -1  # type: ignore
     # 0x1000 = -4096 in 13-bit signed
     block2 = TableBlock.build(
+        0,
         [TableEntryRaw(TableEntryType.INLINE, 0x1000)],
         b"",
     )
@@ -235,6 +246,7 @@ def test_get_block_with_nested_block():
     inner_bytes = inner.encode()
     heap_start = TableBlock.heap_start(1)
     block = TableBlock.build(
+        0,
         [TableEntryRaw(TableEntryType.BLOCK, heap_start)],
         inner_bytes,
     )
@@ -250,6 +262,7 @@ def test_get_block_with_real_link():
     link_bytes = link.encode()
     heap_start = TableBlock.heap_start(1)
     block = TableBlock.build(
+        0,
         [TableEntryRaw(TableEntryType.LINK, heap_start)],
         link_bytes,
     )
@@ -266,6 +279,7 @@ def test_get_float_direct4():
     raw = struct.pack("<f", 2.5)
     heap = b"\x00\x00" + raw  # pad to 4-alignment at offset 8
     block = TableBlock.build(
+        0,
         [TableEntryRaw(TableEntryType.DIRECT4, 8)],
         heap,
     )
@@ -281,6 +295,7 @@ def test_get_float_direct8():
     raw = struct.pack("<d", 3.14)
     heap = b"\x00\x00" + raw  # pad to 8-alignment at offset 8
     block = TableBlock.build(
+        0,
         [TableEntryRaw(TableEntryType.DIRECT8, 8)],
         heap,
     )
@@ -293,6 +308,7 @@ def test_get_float_direct8():
 def test_get_int_null_returns_none():
     """NULL entry returns None from get_int."""
     block = TableBlock.build(
+        0,
         [TableEntryRaw(TableEntryType.NULL, 0)],
         b"",
     )
@@ -301,25 +317,51 @@ def test_get_int_null_returns_none():
 
 def test_get_int_out_of_range_index_returns_null():
     """Out-of-range vtable index returns NULL_ENTRY."""
-    block = TableBlock.build([], b"")
+    block = TableBlock.build(0, [], b"")
     assert block[0] is NULL_ENTRY
 
 
-def test_decode_rejects_reserved_vtable_header_flags():
-    """Non-zero flags in vtable_header must be rejected."""
-    valid = TableBlock.build([TableEntryRaw(TableEntryType.NULL, 0)], b"")
-    encoded = bytearray(valid.encode())
-    # vtable_header is at bytes 2-3; set a flags bit
-    header = Tagged16.decode(bytes(encoded[2:4]))
-    mutated = Tagged16(header.parameters | 0b001, header.number).encode()
-    encoded[2:4] = mutated
-    with pytest.raises(ValueError, match="Reserved bits"):
-        TableBlock.decode(bytes(encoded))
+def test_depth_roundtrips_and_validates():
+    """A strictly-decreasing nest of embedded TABLEs validates and round-trips."""
+    child = TableBlock.build(0, [], b"")
+    assert child.depth == 0
+    heap = b"\x00\x00" + child.encode()  # 2 padding bytes -> child at offset 8
+    parent = TableBlock.build(1, [TableEntryRaw(TableEntryType.BLOCK, 8)], heap)
+    decoded = TableBlock.decode(parent.encode())
+    assert decoded.depth == 1
+    decoded.validate()
+
+
+def test_decode_rejects_embedded_table_depth_not_decreasing():
+    """An embedded TABLE whose depth is not less than the enclosing depth fails."""
+    child = TableBlock.build(0, [], b"")
+    heap = b"\x00\x00" + child.encode()
+    # parent claims depth 0 while embedding a depth-0 child -> 0 is not < 0
+    parent = TableBlock.build(0, [TableEntryRaw(TableEntryType.BLOCK, 8)], heap)
+    encoded = parent._encode_without_validation()
+    with pytest.raises(ValueError, match="not less than"):
+        TableBlock.decode(encoded)
+
+
+def test_overstated_depth_accepted_on_leaf():
+    """A leaf TABLE may carry a higher depth than necessary; readers accept it."""
+    block = TableBlock.build(3, [TableEntryRaw(TableEntryType.INLINE, 5)], b"")
+    decoded = TableBlock.decode(block.encode())
+    assert decoded.depth == 3
+    decoded.validate()
+
+
+def test_validate_rejects_depth_over_max():
+    """depth above DEPTH_MAX (7) is rejected."""
+    block = TableBlock.build(8, [], b"")
+    with pytest.raises(ValueError, match="exceeds maximum"):
+        block.validate()
 
 
 def test_direct4_offset_out_of_bounds():
     """DIRECT4 entry with offset past heap boundary is caught during validation."""
     block = TableBlock.build(
+        0,
         [TableEntryRaw(TableEntryType.DIRECT4, 200)],
         b"small",
     )
@@ -330,6 +372,7 @@ def test_direct4_offset_out_of_bounds():
 def test_direct4_offset_zero_rejected():
     """Spec bounds: offset 0 is the block header, not a heap pointer."""
     block = TableBlock.build(
+        0,
         [TableEntryRaw(TableEntryType.DIRECT4, 0)],
         b"heap",
     )
@@ -341,6 +384,7 @@ def test_direct4_not_4_aligned():
     """DIRECT4 entry must be 4-aligned."""
     heap = b"\x00" * 10
     block = TableBlock.build(
+        0,
         [TableEntryRaw(TableEntryType.DIRECT4, 7)],
         heap,
     )
@@ -353,6 +397,7 @@ def test_direct8_not_4_aligned():
     # heap_start = 4 + 2*1 = 6, which is not 4-aligned
     heap = b"\x00" * 16
     block = TableBlock.build(
+        0,
         [TableEntryRaw(TableEntryType.DIRECT8, 6)],
         heap,
     )
@@ -364,6 +409,7 @@ def test_table_block_link_payload_truncated():
     """LINK entry must have a full 36-byte encoding inside the parent."""
     heap_start = TableBlock.heap_start(1)
     block = TableBlock.build(
+        0,
         [TableEntryRaw(TableEntryType.LINK, heap_start)],
         b"\x00" * 10,
     )
@@ -377,6 +423,7 @@ def test_table_block_link_alignment():
     heap_start = TableBlock.heap_start(1)
     link_bytes = Link(b"x" * 32, 42).encode()
     block = TableBlock.build(
+        0,
         [TableEntryRaw(TableEntryType.LINK, heap_start)],
         link_bytes,
     )
@@ -390,6 +437,7 @@ def test_table_block_link_limit_zero_rejected():
     # Use 2 entries so heap_start = 4 + 2*2 = 8 (4-aligned)
     link_data = b"x" * 32 + (0).to_bytes(4, "little")  # limit=0
     block = TableBlock.build(
+        0,
         [TableEntryRaw(TableEntryType.LINK, 8), TableEntryRaw(TableEntryType.NULL, 0)],
         link_data,
     )
@@ -404,6 +452,7 @@ def test_table_block_block_alignment():
     inner = DataBlock.build(b"x", elem_size=1, elem_align=1)
     inner_bytes = inner.encode()
     block = TableBlock.build(
+        0,
         [TableEntryRaw(TableEntryType.BLOCK, heap_start)],
         inner_bytes,
     )
@@ -416,6 +465,7 @@ def test_table_block_nested_table_alignment():
     # Inner TABLE: 1 field (DIRECT4 at offset 8), heap = 2 pad + 4 data
     inner_heap = b"\x00\x00" + b"\x01\x00\x00\x00"
     inner = TableBlock.build(
+        0,
         [TableEntryRaw(TableEntryType.DIRECT4, 8)],
         inner_heap,
     )
@@ -423,6 +473,7 @@ def test_table_block_nested_table_alignment():
     # Outer TABLE with 1 entry: heap_start = 6.
     # Inner block at offset 6: 6 % 2 == 0 (passes basic check), but 6 % 4 != 0.
     outer = TableBlock.build(
+        0,
         [TableEntryRaw(TableEntryType.BLOCK, 6)],
         inner_bytes,
     )
@@ -438,6 +489,7 @@ def test_table_block_block_exceeds_parent():
     # Inflate the inner block's declared size beyond what the parent provides
     inner_bytes[0:2] = BlockType.DATA.encode(5000)
     block = TableBlock.build(
+        0,
         [TableEntryRaw(TableEntryType.BLOCK, heap_start)],
         bytes(inner_bytes),
     )
@@ -451,7 +503,7 @@ def test_table_block_heap_start_exceeds_size():
     # Build a table with many entries but tiny heap
     # 100 entries: heap_start = 4 + 200 = 204, but block size might be < 204
     entries = [TableEntryRaw(TableEntryType.NULL, 0)] * 100
-    block = TableBlock.build(entries, b"")
+    block = TableBlock.build(0, entries, b"")
     # This should be fine as-is (size = 204). But if we set size too small...
     block.size = 10
     with pytest.raises(ValueError):
@@ -463,7 +515,7 @@ def test_table_block_heap_start_exceeds_size():
 
 class TestNullEntry:
     def test_from_table(self):
-        block = TableBlock.build([TableEntryRaw(TableEntryType.NULL, 0)], b"")
+        block = TableBlock.build(0, [TableEntryRaw(TableEntryType.NULL, 0)], b"")
         entry = block[0]
         assert entry is NULL_ENTRY
 
@@ -545,12 +597,14 @@ class TestDirectFixedEntry:
         assert entry.encode() == b"\x01\x02\x03\x04"
 
     def test_validate_out_of_bounds(self):
-        block = TableBlock.build([TableEntryRaw(TableEntryType.DIRECT4, 200)], b"small")
+        block = TableBlock.build(
+            0, [TableEntryRaw(TableEntryType.DIRECT4, 200)], b"small"
+        )
         with pytest.raises(ValueError, match="violates layout"):
             block.validate()
 
     def test_validate_at_block_end(self):
-        block = TableBlock.build([TableEntryRaw(TableEntryType.DIRECT4, 8)], b"")
+        block = TableBlock.build(0, [TableEntryRaw(TableEntryType.DIRECT4, 8)], b"")
         with pytest.raises(ValueError, match="out of bounds"):
             block.validate()
 
@@ -560,6 +614,7 @@ class TestLinkEntry:
         link = Link(b"\xaa" * 32, 42)
         # Need 4-aligned offset. 2 entries: heap_start = 8
         block = TableBlock.build(
+            0,
             [
                 TableEntryRaw(TableEntryType.LINK, 8),
                 TableEntryRaw(TableEntryType.NULL, 0),
@@ -591,6 +646,7 @@ class TestBlockEntry:
     def test_roundtrip(self):
         inner = DataBlock.build(b"payload", elem_size=1, elem_align=1)
         block = TableBlock.build(
+            0,
             [TableEntryRaw(TableEntryType.BLOCK, TableBlock.heap_start(1))],
             inner.encode(),
         )
@@ -619,6 +675,7 @@ class TestBlockEntry:
 class TestTableBlockSequenceProtocol:
     def test_len(self):
         block = TableBlock.build(
+            0,
             [
                 TableEntryRaw(TableEntryType.INLINE, 1),
                 TableEntryRaw(TableEntryType.INLINE, 2),
@@ -629,6 +686,7 @@ class TestTableBlockSequenceProtocol:
 
     def test_iter(self):
         block = TableBlock.build(
+            0,
             [
                 TableEntryRaw(TableEntryType.INLINE, 10),
                 TableEntryRaw(TableEntryType.NULL, 0),
@@ -642,6 +700,7 @@ class TestTableBlockSequenceProtocol:
 
     def test_getitem_slice(self):
         block = TableBlock.build(
+            0,
             [
                 TableEntryRaw(TableEntryType.INLINE, 1),
                 TableEntryRaw(TableEntryType.INLINE, 2),
@@ -653,11 +712,11 @@ class TestTableBlockSequenceProtocol:
         assert len(entries) == 2
 
     def test_getitem_negative_raises(self):
-        block = TableBlock.build([TableEntryRaw(TableEntryType.INLINE, 1)], b"")
+        block = TableBlock.build(0, [TableEntryRaw(TableEntryType.INLINE, 1)], b"")
         with pytest.raises(IndexError, match="Negative"):
             block[-1]
 
     def test_heap_data_out_of_bounds(self):
-        block = TableBlock.build([TableEntryRaw(TableEntryType.NULL, 0)], b"")
+        block = TableBlock.build(0, [TableEntryRaw(TableEntryType.NULL, 0)], b"")
         with pytest.raises(ValueError, match="out of bounds"):
             block.get_heap_data(100, 10)

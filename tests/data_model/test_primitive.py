@@ -39,8 +39,8 @@ class TestPrimitiveInt:
         entry = U32.encode(0xDEADBEEF, store)
         assert isinstance(entry, DirectFixedEntry)
 
-    def test_decode_null(self, store):
-        table = TableBlock.build([TableEntryRaw(TableEntryType.NULL, 0)], b"")
+    def test_decode_null(self):
+        table = TableBlock.build(0, [TableEntryRaw(TableEntryType.NULL, 0)], b"")
         assert isinstance(table[0], NullEntry)
 
 
@@ -71,7 +71,7 @@ class TestPrimitiveFloat:
         assert isinstance(entry, DirectFixedEntry)
 
     def test_decode_null(self):
-        table = TableBlock.build([TableEntryRaw(TableEntryType.NULL, 0)], b"")
+        table = TableBlock.build(0, [TableEntryRaw(TableEntryType.NULL, 0)], b"")
         assert isinstance(table[0], NullEntry)
 
     def test_decode_roundtrip(self, store):
