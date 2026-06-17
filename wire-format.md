@@ -177,7 +177,8 @@ A minimum valid size of a `TABLE` block is 4, to fit the `entry_count` field.
 
 `entry_count` is a tagged u16 with the following structure:
 
-- `flags` 3 bits. All zero, other values are reserved for future use.
+- `depth` 3 bits: the nesting depth of `TABLE` sub-blocks embedded in this
+  block. See [Nesting depth](#nesting-depth).
 - `count` 13 bits: count of table entries.
 
 `entry` is a tagged u16 with the following structure:
@@ -250,8 +251,7 @@ opaque.
 Upon receiving a `TABLE` block, the reader MUST perform these validation steps:
 
 1. Check that the block size is at least 4.
-2. Check that `flags` of `entry_count` are all zero.
-3. Calculate `heap_start = 4 + 2 * entry_count`, and check that `heap_start` is
+2. Calculate `heap_start = 4 + 2 * entry_count`, and check that `heap_start` is
    no greater than block size.
 
 Set `cursor` to `heap_start`. Then, for each entry in order:
@@ -264,7 +264,11 @@ Set `cursor` to `heap_start`. Then, for each entry in order:
    d. `offset + entry_size <= size`
    e. update `cursor` to `offset + entry_size`.
 3. For `LINK`: the link's `limit` is not zero.
-4. For `BLOCK`: validate the sub-block at `offset` as a complete block.
+4. For `BLOCK`:
+   a. If the sub-block is a `TABLE`, check that its `depth` is strictly less
+      than this block's `depth`. Depth check MUST be performed **before**
+      recursing and validating the sub-block.
+   b. Validate the sub-block at `offset` as a complete block.
 
 When all entries are processed, `cursor` MUST be equal to the block size.
 
@@ -280,6 +284,40 @@ The sizes of each pointer-type entry on the heap are:
 | `LINK`     | `LINK_SIZE` (36) |
 
 (*) Block size must be read out from the sub-block's block header.
+
+#### Nesting depth
+
+A `BLOCK` entry may embed a sub-block that is itself a `TABLE`, which may in turn
+embed further `TABLE`s. The `depth` field of `entry_count` bounds this nesting,
+so that a reader can validate and traverse an embedded structure with bounded
+recursion.
+
+`depth` is a countdown analogous to the `LINKS` [depth field](#depth-limit). Its
+value is the maximum remaining nesting of embedded sub-tables:
+
+- **depth 0**: the block has no `BLOCK` entry that is itself a `TABLE`. (It can
+  still embed `DATA`, `SLOTS`, or `LINKS` sub-blocks via `BLOCK` entries, and
+  can `LINK` to any block, including other `TABLE`s.)
+- **depth N** (N > 0): `BLOCK` entries MAY embed `TABLE` sub-blocks, but every
+  embedded `TABLE` MUST have `depth` strictly less than N.
+
+The maximum allowed depth is **7**, giving 8 levels of nested `TABLE` blocks
+within a single block. Because `depth` is a 3-bit field and every embedded
+`TABLE` strictly decreases it, any chain of embedded `TABLE`s is at most 8 long
+regardless of the writer's choices; a reader can rely on this bound even for
+adversarial input.
+
+Only embedded `TABLE`s count toward `depth`. `DATA`, `SLOTS`, and `LINKS`
+sub-blocks embed no further sub-blocks, so they are leaves with respect to this
+nesting and neither carry nor affect a `depth`. A `LINK` to a `TABLE` points to
+a separate block that is fetched and validated independently, with its own
+`depth` budget, and so does not constrain the linking block's `depth`. This
+independence is what lets structures nest deeper than 8 levels — see [the note
+on deep nesting](#note-on-deep-nesting).
+
+Upon validating a `BLOCK` entry carrying a `TABLE`, the embedded `TABLE`'s
+`depth` MUST be strictly less than the current block's `depth`. N.b., if the
+current block's `depth` is zero, an embedded `TABLE` is implicitly invalid.
 
 ### `0b01 DATA`
 
@@ -781,9 +819,21 @@ The following rules apply:
    `DIRECT8`, or `BLOCK` (depending on the type), because the link would be at
    least as large as the data it points to, while adding child block overhead.
 
-`BLOCK` fields that are larger than a link can be externalized. If the total
-block size is larger than maximum block size, the writer SHOULD use the
-following algorithm:
+3. **Depth limit:** A `BLOCK` field that embeds a `TABLE` of depth 7 (the
+   maximum) MUST be externalized as a `LINK`, because embedding it would push the
+   enclosing block to depth 8 and violate the [nesting depth](#nesting-depth)
+   limit. A depth-7 `TABLE` is always at least 60 bytes — larger than a link — so
+   this never conflicts with the small-value rule above. This externalization is
+   mandatory and independent of block size.
+
+Writers MUST set the `depth` field of the current block to `1 + max(depth of
+embedded sub-tables)`, or 0 if it embeds none. Because fitting proceeds
+bottom-up, the depth of all sub-blocks is known at this step.
+
+`BLOCK` fields that are larger than a link can be externalized further. After
+applying the mandatory depth externalization above, if the total block size is
+still larger than maximum block size, the writer SHOULD use the following
+algorithm:
 
 1. Sort externalizable `BLOCK` fields by consumed size ascending, then by field
    index descending.
@@ -867,19 +917,118 @@ arrays), the writer packs them sequentially into `SLOTS` blocks, falling back to
 Implementations MAY optimize utilization of the `TABLE` block from step (2.3) by
 packing subsequent elements into the same `TABLE` block.
 
+## Canonical encoding
+
+Canonicalization of the format as a whole is a non-goal: readers MUST accept any
+valid encoding regardless of representation choices the writer has made. The
+[Non-goals](#non-goals) section still applies — the format commits to a
+particular representation, not to a canonical one.
+
+This section defines, for writers that need byte-stable output (e.g., when
+feeding the digest into a signature or commitment scheme that two independent
+writers must agree on), a deterministic encoding that removes the representation
+choices left open elsewhere in the spec.
+
+A canonical encoding is defined relative to a schema. Writers that wish to
+produce canonical output MUST apply all rules in this section. Readers MUST NOT
+reject otherwise-valid blocks for failing to be canonical; a reader that wants
+to verify canonicality can do so by re-encoding the received structure and
+comparing against the original bytes.
+
+### Integer width in TABLE entries
+
+A writer MUST use the smallest representation that fits the integer's actual
+value:
+
+- `INLINE` if the value fits in 13 bits (counting the sign bit for signed integers)
+- `DIRECT4` if it fits in 32 bits
+- `DIRECT8` otherwise
+
+(This turns the SHOULD in [Integer-like types](#integer-like-types) into a MUST.)
+
+### NULL entry offsets
+
+The `offset` field of a `NULL` entry MUST be 0.
+
+### TABLE length
+
+A `TABLE` representing a struct MUST have `entry_count` equal to the highest
+schema index with a non-`NULL` value, plus one. Trailing `NULL` entries MUST be
+stripped. (`NULL` entries needed to align indices to schema positions remain.)
+
+An empty struct (all members `NULL`) encodes with `entry_count == 0`.
+
+### Padding bytes
+
+All padding bytes inserted to satisfy alignment requirements MUST be zero. This
+covers:
+
+- Alignment padding between heap items in a `TABLE` block.
+- Trailing-stride padding after the last element in a `DATA` block.
+- The two reserved bytes after the block header in a `LINKS` block are already
+  covered by the existing zero-`reserved` rule.
+
+### Linked-content `limit`
+
+For `LINK` entries in a `TABLE`, the rules in [Links in TABLEs](#links-in-tables)
+already mandate `limit` for arrays (= element count) and structs (= 1). The
+SHOULD-recommendation for custom fixed-size types becomes part of canonical
+encoding only when the implementation/schema specifies a concrete rule; absent
+such a rule, the writer MUST use `limit = 1`.
+
+### Struct member fitting
+
+A writer MUST apply the externalization algorithm described in
+[Struct Member Fitting](#struct-member-fitting): first externalize every `BLOCK`
+field that embeds a depth-7 `TABLE` (mandatory, to respect the
+[nesting depth](#nesting-depth) limit), then inline every remaining field whose
+encoded size does not exceed a link, and finally externalize the smallest set of
+remaining `BLOCK` fields — in size-ascending, then index-descending order —
+needed to bring the block at or below the maximum block size.
+
+### TABLE nesting depth
+
+The `depth` of a `TABLE` MUST equal `1 + max(depth of embedded sub-tables)`, or 0
+if the block embeds no sub-tables.
+
+### Array representation
+
+A writer MUST choose the array representation deterministically:
+
+- Flat-data arrays follow [Fixed-Size Primitives](#1-fixed-size-primitives-data).
+- Complex-element arrays follow the minimize-blocks variant in
+  [Complex elements](#2-complex-elements-table).
+- Byte-string arrays follow the greedy `SLOTS` + `TABLE` algorithm in
+  [Byte strings](#3-byte-strings-slots--table).
+
+### Link trees
+
+Whenever more than one block is produced for an array, the writer MUST combine
+the blocks into a link tree using the greedy-packing algorithm in
+[Tree construction](#tree-construction).
+
 ## Note on deep nesting
 
-Link trees have a maximum depth of 4 (see [Depth limit](#depth-limit)), which
-bounds the recursion required for tree traversal. Readers can rely on this limit
-to use bounded iteration or bounded recursion without risk of stack overflow.
+`TABLE` blocks have a nesting limit: at most 7 levels of nested sub-`TABLE`s can
+be embedded in a top-level `TABLE` block. (See [Nesting depth](#nesting-depth).)
+No other block type can embed sub-blocks, so this means that for readers processing
+blocks recursively, the recursion is bounded by the format.
 
-Schema nesting (structs containing structs) does not have a format-imposed
-depth limit. Implementations need to take care not to blindly recurse into
-deeply nested schemas. It is up to the reader to not implement schemas that are
-inherently too deep for said reader to safely traverse.
+Similarly, link trees have a maximum depth of 4 (see [Depth
+limit](#depth-limit)), which bounds tree traversal.
 
-We note that it is possible to traverse an arbitrarily deep structure safely, by
-following the links and evicting blocks from memory as they are read. The reader
-can always retain just the root block of the entire structure, plus an index
-into a particular deep link tree, which gives it an ability to always reach the
-same place by re-starting from the root.
+Logical schema nesting (structs containing structs) is **not** bounded by these
+limits. When embedded nesting would exceed depth 7, the writer breaks the chain
+with a `LINK` to a separate block, which starts a fresh depth budget. A structure
+can therefore be nested arbitrarily deep, spending roughly one link per 8 levels.
+
+Crossing such a `LINK` is a separate block fetch, which a reader can perform
+iteratively rather than by recursing on its program stack. It is up to the
+reader not to recurse blindly across links into a structure deeper than it can
+safely handle.
+
+We note that it is always possible to traverse an arbitrarily deep structure
+safely by following links and evicting blocks from memory as they are read: the
+reader can retain just the root block of the entire structure plus an index path
+into a particular deep location, which lets it always reach the same place by
+re-starting from the root.
