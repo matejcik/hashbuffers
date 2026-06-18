@@ -411,10 +411,10 @@ After the validation passes, it is safe to:
 
 An array of links / an inner node of a link tree.
 
-`[t16 block_header] [u16 depth_field] [link 0, 1, 2 ...]`
+`[t16 block_header] [t16 depth_field] [link 0, 1, 2 ...]`
 
-The block header is followed by a two-byte field which aligns the rest of the
-block to 4. After it follows a non-delimited array of 36-byte links (see
+The block header is followed by a `t16` depth field, which also aligns the rest
+of the block to 4. After it follows a non-delimited array of 36-byte links (see
 [Link](#link).)
 
 The `depth_field` has the following structure:
@@ -433,7 +433,7 @@ Example: For an inner block of 321 items divided into max 100-item sub-blocks,
 this would be the structure:
 
 - `[t16 block_header]`
-- `[u16 depth_field]` (depth = 0, all children are leaves)
+- `[t16 depth_field]` (depth = 0, all children are leaves)
 - `[hash 0] [100]` — items 0 to 99
 - `[hash 1] [200]` — items 100 to 199
 - `[hash 2] [300]` — items 200 to 299
