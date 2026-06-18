@@ -14,21 +14,22 @@ from enum import IntEnum
 from pathlib import Path
 
 from hashbuffers.codec import (
+    SIZE_MAX,
     BlockType,
     Tagged16,
 )
 from hashbuffers.codec.table import TableEntryRaw, TableEntryType
 from hashbuffers.schema import (
-    U8,
-    U16,
-    U32,
-    U64,
+    F32,
+    F64,
     I8,
     I16,
     I32,
     I64,
-    F32,
-    F64,
+    U8,
+    U16,
+    U32,
+    U64,
     Array,
     Bool,
     Bytes,
@@ -39,6 +40,7 @@ from hashbuffers.schema import (
 )
 from hashbuffers.schema_json import dump_schema
 from hashbuffers.store import BlockStore
+from hashbuffers.util import align_up
 
 OUTPUT_DIR = Path(__file__).parent
 
@@ -100,14 +102,61 @@ def negative(
     }
 
 
-def build_table_bytes(entries: list[TableEntryRaw], heap: bytes) -> bytes:
+def build_table_bytes(
+    entries: list[TableEntryRaw], heap: bytes, depth: int = 0
+) -> bytes:
     """Manually build TABLE block bytes."""
     vtable_count = len(entries)
     size = 4 + 2 * vtable_count + len(heap)
     header = BlockType.TABLE.encode(size)
-    vtable_hdr = Tagged16(0, vtable_count).encode()
+    vtable_hdr = Tagged16(depth, vtable_count).encode()
     entry_bytes = b"".join(e.encode() for e in entries)
     return header + vtable_hdr + entry_bytes + heap
+
+
+def embed_in_table(
+    sub_block: bytes,
+    schema: dict[str, t.Any],
+    name: str,
+    description: str,
+    error: str,
+) -> dict[str, t.Any]:
+    """Wrap a (deliberately invalid) sub-block as a BLOCK entry of a root TABLE.
+
+    The negative-test harness decodes the root as a TABLE, so a bare DATA/SLOTS/
+    LINKS block presented as root would be rejected merely for being the wrong
+    block type. Embedding it as a BLOCK entry makes the root's recursive
+    validation reach (and reject for) the real defect in the sub-block.
+    """
+    # heap_start for one entry is 6; align the sub-block up to offset 8.
+    heap = b"\x00\x00" + sub_block
+    root = build_table_bytes([TableEntryRaw(TableEntryType.BLOCK, 8)], heap)
+    return negative(name, description, schema, root, error)
+
+
+U8_ARRAY_SCHEMA = {
+    "version": 1,
+    "root": "Root",
+    "structs": {
+        "Root": {"fields": [{"index": 0, "name": "data", "type": "u8[]"}]},
+    },
+}
+
+BYTES_ARRAY_SCHEMA = {
+    "version": 1,
+    "root": "Root",
+    "structs": {
+        "Root": {"fields": [{"index": 0, "name": "data", "type": "bytes[]"}]},
+    },
+}
+
+U64_SCHEMA = {
+    "version": 1,
+    "root": "Root",
+    "structs": {
+        "Root": {"fields": [{"index": 0, "name": "big", "type": "u64"}]},
+    },
+}
 
 
 SIMPLE_SCHEMA = {
@@ -709,116 +758,116 @@ def gen_negative() -> list[dict[str, t.Any]]:
         )
     )
 
+    # The SLOTS/LINKS defect vectors below are embedded as a BLOCK entry of a
+    # root TABLE (the harness decodes the root as a TABLE, so a bare SLOTS/LINKS
+    # block presented as root would be rejected merely for the wrong block type,
+    # never exercising the SLOTS/LINKS validation we want to test).
+
     # 9. slots_bad_sentinel: SLOTS sentinel offset != block size
-    # Build SLOTS block manually: 1 element, but sentinel points wrong.
-    # Layout: header(2) + offsets(2*2=4) + heap.
-    # offsets = [6, 10] (first_offset=6=heap_start, sentinel=10)
-    # heap = 4 bytes. size = 2+4+4=10. sentinel=10 matches.
-    # Corrupt: change sentinel to 8.
-    slots_hdr = BlockType.SLOTS.encode(10)
-    offsets_bytes = (6).to_bytes(2, "little") + (8).to_bytes(
-        2, "little"
-    )  # bad sentinel
-    heap = b"abcd"
+    # Layout: header(2) + offsets(2*2=4) + heap(4). size=10.
+    # offsets = [6, 8]: first_offset=6=heap_start, sentinel=8 (should be 10).
+    slots_bad = (
+        BlockType.SLOTS.encode(10)
+        + (6).to_bytes(2, "little")
+        + (8).to_bytes(2, "little")  # bad sentinel (should be 10)
+        + b"abcd"
+    )
     vectors.append(
-        negative(
+        embed_in_table(
+            slots_bad,
+            BYTES_ARRAY_SCHEMA,
             "slots_bad_sentinel",
             "SLOTS block sentinel offset (8) does not match block size (10)",
-            {
-                "version": 1,
-                "root": "Root",
-                "structs": {
-                    "Root": {
-                        "fields": [{"index": 0, "name": "data", "type": "bytes"}],
-                    }
-                },
-            },
-            slots_hdr + offsets_bytes + heap,
             "SLOTS sentinel offset does not match block size",
         )
     )
 
     # 10. slots_decreasing_offsets: non-monotonic offsets
-    # 2 elements: offsets = [8, 10, 6] (last < second → not non-decreasing)
+    # 2 elements: offsets = [8, 10, 6] (last < middle → not non-decreasing).
     # heap_start = 2 + 2*3 = 8. size = 8 + 4 = 12.
-    slots_hdr = BlockType.SLOTS.encode(12)
-    offsets_bytes = (
-        (8).to_bytes(2, "little")
+    slots_decreasing = (
+        BlockType.SLOTS.encode(12)
+        + (8).to_bytes(2, "little")
         + (10).to_bytes(2, "little")
         + (6).to_bytes(2, "little")  # decreasing!
+        + b"abcd"
     )
-    heap = b"abcd"
     vectors.append(
-        negative(
+        embed_in_table(
+            slots_decreasing,
+            BYTES_ARRAY_SCHEMA,
             "slots_decreasing_offsets",
             "SLOTS block with non-monotonic offset sequence [8, 10, 6]",
-            {
-                "version": 1,
-                "root": "Root",
-                "structs": {
-                    "Root": {
-                        "fields": [{"index": 0, "name": "data", "type": "bytes[]"}],
-                    }
-                },
-            },
-            slots_hdr + offsets_bytes + heap,
             "SLOTS offsets are not non-decreasing",
         )
     )
 
-    # 11. links_reserved_nonzero: LINKS reserved field != 0
+    # Valid links for the LINKS vectors below.
     link1_bytes = b"\x00" * 32 + (5).to_bytes(4, "little")  # digest + limit=5
     link2_bytes = b"\x01" * 32 + (10).to_bytes(4, "little")  # digest + limit=10
-    links_hdr = BlockType.LINKS.encode(4 + 72)
-    # depth_field: depth=0 (low 3 bits), reserved=1 (bit 3 set)
-    depth_field = (1 << 3).to_bytes(2, "little")
+
+    # 11. links_reserved_nonzero: LINKS reserved field != 0
+    # depth_field is a t16: depth=0 (parameters), reserved=1 (number).
+    links_reserved = (
+        BlockType.LINKS.encode(4 + 72)
+        + Tagged16(0, 1).encode()
+        + link1_bytes
+        + link2_bytes
+    )
     vectors.append(
-        negative(
+        embed_in_table(
+            links_reserved,
+            U8_ARRAY_SCHEMA,
             "links_reserved_nonzero",
             "LINKS block with non-zero reserved bits in depth field",
-            SIMPLE_SCHEMA,
-            links_hdr + depth_field + link1_bytes + link2_bytes,
             "LINKS block reserved bits are not zero",
         )
     )
 
     # 11b. links_depth_too_high: LINKS depth exceeds maximum (4)
-    links_hdr = BlockType.LINKS.encode(4 + 72)
-    depth_field = (5).to_bytes(2, "little")  # depth=5, reserved=0
+    links_deep = (
+        BlockType.LINKS.encode(4 + 72)
+        + Tagged16(5, 0).encode()  # depth=5, reserved=0
+        + link1_bytes
+        + link2_bytes
+    )
     vectors.append(
-        negative(
+        embed_in_table(
+            links_deep,
+            U8_ARRAY_SCHEMA,
             "links_depth_too_high",
             "LINKS block with depth 5 (max is 4)",
-            SIMPLE_SCHEMA,
-            links_hdr + depth_field + link1_bytes + link2_bytes,
             "LINKS block depth exceeds maximum",
         )
     )
 
     # 11c. links_single_link: LINKS block with only one link
-    links_hdr_1 = BlockType.LINKS.encode(4 + 36)
-    depth_field_0 = (0).to_bytes(2, "little")
+    links_single = (
+        BlockType.LINKS.encode(4 + 36) + Tagged16(0, 0).encode() + link1_bytes
+    )
     vectors.append(
-        negative(
+        embed_in_table(
+            links_single,
+            U8_ARRAY_SCHEMA,
             "links_single_link",
             "LINKS block with only 1 link (minimum is 2)",
-            SIMPLE_SCHEMA,
-            links_hdr_1 + depth_field_0 + link1_bytes,
             "LINKS block must have at least 2 links",
         )
     )
 
     # 12. links_not_increasing: LINKS limits not strictly increasing
-    link1 = b"\x00" * 32 + (5).to_bytes(4, "little")
-    link2 = b"\x01" * 32 + (3).to_bytes(4, "little")  # 3 < 5 → not increasing
-    links_hdr = BlockType.LINKS.encode(4 + 72)
-    depth_field_0 = (0).to_bytes(2, "little")
+    links_not_increasing = (
+        BlockType.LINKS.encode(4 + 72)
+        + Tagged16(0, 0).encode()
+        + (b"\x00" * 32 + (5).to_bytes(4, "little"))
+        + (b"\x01" * 32 + (3).to_bytes(4, "little"))  # 3 < 5 → not increasing
+    )
     vectors.append(
-        negative(
+        embed_in_table(
+            links_not_increasing,
+            U8_ARRAY_SCHEMA,
             "links_not_increasing",
             "LINKS block with non-increasing limits [5, 3]",
-            SIMPLE_SCHEMA,
-            links_hdr + depth_field_0 + link1 + link2,
             "LINKS limits are not strictly increasing",
         )
     )
@@ -1064,24 +1113,450 @@ def gen_negative() -> list[dict[str, t.Any]]:
         )
     )
 
-    # 20. data_too_small: DATA block with size < 4
-    # DATA blocks need at least 4 bytes (header + elem_info)
+    # 20. data_too_small: DATA block with size < 4 (declared size 2 = header
+    # only, no room for elem_info). Embedded in a root TABLE so it is validated
+    # as a DATA sub-block rather than rejected as the wrong root block type.
     data_block = BlockType.DATA.encode(2)  # just the header, no elem_info
     vectors.append(
-        negative(
-            "data_too_small",
-            "DATA block with declared size 2 (minimum is 4, need room for header + elem_info)",
-            {
-                "version": 1,
-                "root": "Root",
-                "structs": {
-                    "Root": {
-                        "fields": [{"index": 0, "name": "values", "type": "u8[]"}],
-                    }
-                },
-            },
+        embed_in_table(
             data_block,
-            "DATA block too small (size < 4)",
+            U8_ARRAY_SCHEMA,
+            "data_too_small",
+            "DATA block with declared size 2 (minimum is 4, need room for "
+            "header + elem_info)",
+            "DATA block too small to hold elem_info (size < 4)",
+        )
+    )
+
+    return vectors
+
+
+# ============================================================
+# Adversarial negative vectors (must be rejected)
+# ============================================================
+#
+# These probe resource-exhaustion and bounds-checking failure modes. Every one
+# of them MUST be rejected, and a correct reader rejects each cheaply and
+# safely (no deep recursion, no division by zero, no out-of-bounds read). They
+# are wired into negative.json so the standard `test_decode_fails` covers them.
+
+
+def gen_adversarial_negative() -> list[dict[str, t.Any]]:
+    vectors: list[dict[str, t.Any]] = []
+
+    # 1. deep_nested_table: a chain of embedded TABLEs as deep as fits in one
+    # block (~1023 levels), all carrying the same depth value so the nesting
+    # limit is blatantly ignored. A correct reader checks `child.depth <
+    # parent.depth` BEFORE recursing and rejects at the very first embedded
+    # block (recursing 0 levels). A naive recursive parser that skips the depth
+    # check -- or performs it only AFTER recursing into the sub-block -- walks
+    # all ~1023 levels and overflows its call stack.
+    innermost = BlockType.TABLE.encode(4) + Tagged16(0, 0).encode()  # empty, depth 0
+    block = innermost
+    levels = 0
+    while 8 + len(block) <= SIZE_MAX:
+        # wrap: heap_start = 6, pad 2 bytes, embed child at offset 8, depth 0
+        heap = b"\x00\x00" + block
+        block = build_table_bytes(
+            [TableEntryRaw(TableEntryType.BLOCK, 8)], heap, depth=0
+        )
+        levels += 1
+    vectors.append(
+        negative(
+            "deep_nested_table",
+            f"{levels} TABLEs embedded one inside another, every level with "
+            f"depth=0 (nesting-depth limit ignored). A depth-checking reader "
+            f"rejects at the first embedded block; a naive recursive parser "
+            f"overflows its stack.",
+            SIMPLE_SCHEMA,
+            block,
+            "Embedded TABLE depth is not less than enclosing TABLE depth",
+        )
+    )
+
+    # 1b. table_overlap_dag_bomb: a TABLE nest that *upholds* the depth limit
+    # (8 levels, depth 7..0) but, within each level, *ignores the non-overlap
+    # rule*: all `fanout` BLOCK entries point at the SAME (valid, in-bounds)
+    # heap offset -- the single embedded child. Every offset is individually
+    # legal (this is distinct from the offset-0 / cycle case), but the heap
+    # layout requires entries to be laid out sequentially with no overlap.
+    #
+    # There are `fanout ** 8` distinct root->leaf paths, so a validator that
+    # recurses into every BLOCK entry without enforcing the non-overlap rule
+    # performs `fanout ** 8` recursive validations. A correct reader enforces
+    # sequential layout and rejects at the second (overlapping) entry, having
+    # recursed only down the single first-entry spine. `fanout` is the largest
+    # that fits all 8 levels in one <=8 KiB block.
+    fanout = 1
+    while True:
+        block_off = align_up(4 + 2 * (fanout + 1), 4)
+        if 8 * block_off + 4 > SIZE_MAX:  # 8 levels + 4-byte DATA leaf
+            break
+        fanout += 1
+    leaf = BlockType.DATA.encode(4) + Tagged16(0, 1).encode()  # empty u8[] leaf
+    child = leaf
+    for d in range(8):  # depths 0..7, strictly increasing (limit upheld)
+        block_off = align_up(4 + 2 * fanout, 4)
+        pad = block_off - (4 + 2 * fanout)
+        entries = [
+            TableEntryRaw(TableEntryType.BLOCK, block_off) for _ in range(fanout)
+        ]
+        child = build_table_bytes(entries, b"\x00" * pad + child, depth=d)
+    vectors.append(
+        negative(
+            "table_overlap_dag_bomb",
+            f"8-level TABLE nest (depth 7..0, depth limit upheld) where each "
+            f"level's {fanout} BLOCK entries all point at the same embedded "
+            f"child -- {fanout}**8 = {fanout**8} root->leaf paths. The non-"
+            f"overlap heap-layout rule is violated (offsets are valid but not "
+            f"sequential). A reader that does not enforce sequential layout "
+            f"re-validates exponentially; a correct reader rejects at the "
+            f"second overlapping entry.",
+            SIMPLE_SCHEMA,
+            child,
+            "Heap layout violation: overlapping BLOCK entries (non-sequential)",
+        )
+    )
+
+    # 2. self_embedding_block: a BLOCK entry with offset 0. Offset 0 points at
+    # the block's own header, so a parser that follows it re-decodes the same
+    # bytes forever. Zero offsets are reserved and MUST be rejected.
+    child = BlockType.TABLE.encode(4) + Tagged16(0, 0).encode()
+    heap = b"\x00\x00" + child
+    block = build_table_bytes([TableEntryRaw(TableEntryType.BLOCK, 0)], heap)
+    vectors.append(
+        negative(
+            "self_embedding_block",
+            "TABLE with a BLOCK entry at offset 0 (points at its own header -- "
+            "a naive parser recurses into itself indefinitely)",
+            SIMPLE_SCHEMA,
+            block,
+            "Zero/invalid offset: BLOCK entry points at the block header",
+        )
+    )
+
+    # 3. data_elem_size_zero: a DATA sub-block with elem_size == 0. The stride
+    # is `align_up(elem_size, align)` == 0, so computing the element count
+    # (`(size - 4) / stride`) divides by zero. `elem_size != 0` MUST be checked
+    # first.
+    data_sub = BlockType.DATA.encode(8) + Tagged16(0, 0).encode() + b"\x00\x00\x00\x00"
+    vectors.append(
+        embed_in_table(
+            data_sub,
+            U8_ARRAY_SCHEMA,
+            "data_elem_size_zero",
+            "DATA block with elem_size=0: stride is 0, so a naive reader divides "
+            "by zero when computing the element count",
+            "DATA elem_size must not be zero",
+        )
+    )
+
+    # ---- Off-by-one bounds vectors --------------------------------------
+    # Each of these is exactly one byte away from a valid block, to catch
+    # parsers that confuse `<` with `<=` (or `==` with `<=`) in a bounds check.
+
+    # 4. table_last_entry_overrun_by_one: the final heap entry (a DIRECT8)
+    # claims 8 bytes but the block ends one byte short, so the entry runs
+    # exactly 1 byte past the block end. Catches `offset + size <= block_size`
+    # implemented as `<`.
+    heap = b"\x00\x00" + b"\x00" * 7  # 2 pad + only 7 of the 8 DIRECT8 bytes
+    block = build_table_bytes([TableEntryRaw(TableEntryType.DIRECT8, 8)], heap)
+    vectors.append(
+        negative(
+            "table_last_entry_overrun_by_one",
+            "DIRECT8 entry at offset 8 needs bytes 8..16 but the block is 15 "
+            "bytes, so the last item overruns the block end by exactly 1 byte",
+            U64_SCHEMA,
+            block,
+            "Heap entry read runs 1 byte past the block end",
+        )
+    )
+
+    # 5. table_trailing_byte: the final heap entry (a DIRECT4) ends one byte
+    # before the declared block end, leaving exactly 1 byte of trailing
+    # padding. The block must end exactly at the last heap item. Catches the
+    # final `cursor == size` check implemented as `cursor <= size`.
+    heap = b"\x00\x00" + b"\x01\x02\x03\x04" + b"\x00"  # 2 pad + 4 value + 1 extra
+    block = build_table_bytes([TableEntryRaw(TableEntryType.DIRECT4, 8)], heap)
+    vectors.append(
+        negative(
+            "table_trailing_byte",
+            "DIRECT4 entry ends at offset 12 but the block is 13 bytes, leaving "
+            "exactly 1 trailing byte after the last heap item",
+            SIMPLE_SCHEMA,
+            block,
+            "Block has exactly 1 byte of trailing padding after the last entry",
+        )
+    )
+
+    # 6. table_count_overflow_by_one: entry_count declares 2 entries (vtable
+    # needs bytes 4..8) but the block is only 7 bytes, so the vtable runs
+    # exactly 1 byte past the block end. Catches readers that trust
+    # entry_count without checking `heap_start <= block_size`.
+    block = (
+        BlockType.TABLE.encode(7)
+        + Tagged16(0, 2).encode()  # depth 0, count 2 -> heap_start 8 > size 7
+        + b"\x00\x00\x00"  # only 3 of the 4 vtable bytes are present
+    )
+    vectors.append(
+        negative(
+            "table_count_overflow_by_one",
+            "entry_count=2 puts heap_start at 8 but the block is 7 bytes, so the "
+            "vtable runs exactly 1 byte past the block end",
+            SIMPLE_SCHEMA,
+            block,
+            "entry_count overflows the block by 1 byte (heap_start > size)",
+        )
+    )
+
+    # 7. slots_sentinel_over_by_one: SLOTS sentinel offset is block_size + 1.
+    # A reader that trusts the sentinel reads the last element 1 byte past the
+    # block. The sentinel MUST equal the block size exactly.
+    slots_over = (
+        BlockType.SLOTS.encode(10)
+        + (6).to_bytes(2, "little")  # offset[0] = heap_start
+        + (11).to_bytes(2, "little")  # sentinel = size + 1
+        + b"abcd"
+    )
+    vectors.append(
+        embed_in_table(
+            slots_over,
+            BYTES_ARRAY_SCHEMA,
+            "slots_sentinel_over_by_one",
+            "SLOTS sentinel offset (11) is exactly 1 greater than the block "
+            "size (10); the last element would be read 1 byte out of bounds",
+            "SLOTS sentinel offset does not match block size (off by +1)",
+        )
+    )
+
+    # 8. slots_sentinel_under_by_one: SLOTS sentinel offset is block_size - 1.
+    # The last byte of the heap is unaccounted for; the sentinel MUST equal the
+    # block size exactly.
+    slots_under = (
+        BlockType.SLOTS.encode(10)
+        + (6).to_bytes(2, "little")  # offset[0] = heap_start
+        + (9).to_bytes(2, "little")  # sentinel = size - 1
+        + b"abcd"
+    )
+    vectors.append(
+        embed_in_table(
+            slots_under,
+            BYTES_ARRAY_SCHEMA,
+            "slots_sentinel_under_by_one",
+            "SLOTS sentinel offset (9) is exactly 1 less than the block size "
+            "(10); one heap byte is left unaccounted for",
+            "SLOTS sentinel offset does not match block size (off by -1)",
+        )
+    )
+
+    # 9. data_length_off_by_one: DATA payload length is one byte past a whole
+    # number of strides (elem_size=4, align=4, stride=4, payload=5 bytes).
+    # `(size - 4) % stride` must be zero.
+    data_odd = BlockType.DATA.encode(9) + Tagged16(2, 4).encode() + b"\x00" * 5
+    vectors.append(
+        embed_in_table(
+            data_odd,
+            U8_ARRAY_SCHEMA,
+            "data_length_off_by_one",
+            "DATA payload is 5 bytes with stride 4: exactly 1 byte past a whole "
+            "number of elements",
+            "DATA payload length is not a multiple of stride (off by 1)",
+        )
+    )
+
+    # 10. links_size_off_by_one: LINKS payload length is one byte past a whole
+    # number of links (2 links * 36 + 1 trailing byte). `(size - 4) % 36` must
+    # be zero.
+    link1 = b"\x00" * 32 + (1).to_bytes(4, "little")
+    link2 = b"\x01" * 32 + (2).to_bytes(4, "little")
+    links_odd = (
+        BlockType.LINKS.encode(77)
+        + Tagged16(0, 0).encode()  # depth_field
+        + link1
+        + link2
+        + b"\x00"  # 1 byte past two whole links
+    )
+    vectors.append(
+        embed_in_table(
+            links_odd,
+            U8_ARRAY_SCHEMA,
+            "links_size_off_by_one",
+            "LINKS payload is 73 bytes (two 36-byte links + 1): exactly 1 byte "
+            "past a whole number of links",
+            "LINKS payload length is not a multiple of link size (off by 1)",
+        )
+    )
+
+    # 11. direct4_overflows_size_max: a maximum-size (SIZE_MAX = 8191) TABLE
+    # whose last entry is a correctly-aligned DIRECT4 at offset 8188. The read
+    # spans 8188..8192 -- exactly 1 byte past the block end. A naive reader that
+    # backed the 8191-byte block with an 8192-byte (power-of-two) allocation
+    # would read the stray byte without faulting; the bound is `offset + size <=
+    # block_size`, not `<= allocation_size`. A large DATA sub-block fills the
+    # heap so the DIRECT4 sits exactly at 8188.
+    fill = (
+        BlockType.DATA.encode(8180) + Tagged16(0, 1).encode() + b"\x00" * 8176
+    )  # valid 8180-byte DATA sub-block: heap 8..8188
+    heap = fill + b"\x00\x00\x00"  # 3 of the DIRECT4's 4 bytes are present
+    block = build_table_bytes(
+        [
+            TableEntryRaw(TableEntryType.BLOCK, 8),
+            TableEntryRaw(TableEntryType.DIRECT4, 8188),
+        ],
+        heap,
+    )
+    assert len(block) == SIZE_MAX  # the block is exactly the maximum size
+    vectors.append(
+        negative(
+            "direct4_overflows_size_max",
+            "DIRECT4 entry at offset 8188 in a maximum-size (8191-byte) TABLE: "
+            "the 4-byte read ends at 8192, exactly 1 byte past SIZE_MAX",
+            SIMPLE_SCHEMA,
+            block,
+            "DIRECT4 read ends 1 byte past the block end (SIZE_MAX overflow)",
+        )
+    )
+
+    return vectors
+
+
+# ============================================================
+# Link-DAG bombs (link-dag-bomb.json): valid per block, exponential as a graph
+# ============================================================
+#
+# Unlike the in-band negatives above, every individual block here is well-formed
+# (it decodes and validates standalone) and every digest matches. The trap is
+# the SHAPE of the link graph: each block links to a single shared child with
+# high fan-out, so the store holds a handful of blocks but there are
+# `fanout ** levels` distinct root->leaf paths. A reader that validates or
+# traverses the reachable structure MUST memoize by digest (visiting each unique
+# block once); otherwise it does exponential redundant work. The LINKS variant
+# additionally ignores the link-tree depth limit (every level carries the same
+# depth, never decreasing), so a naive recursive traverser also descends far
+# past the 5-level maximum.
+#
+# These cannot be negative vectors: a single-block validator (correctly) accepts
+# every block and does not follow links. The accompanying test
+# (TestLinkDagBombs) asserts the root validates and that a digest-memoizing
+# whole-graph walk touches each block exactly once.
+
+
+LINK_SIZE = 36
+
+
+def _table_link_dag_blocks(fanout: int, levels: int) -> list[bytes]:
+    """`levels` TABLEs, each holding `fanout` LINK entries that all point to the
+    single block one level down. Content addressing collapses the fan-out to
+    `levels + 1` distinct blocks, yet there are `fanout ** levels` root->leaf
+    paths. TABLE LINK entries impose no depth coupling, so this chain is fully
+    valid -- the only trap is the fan-out."""
+    # Leaf: a minimal valid, non-empty TABLE (one INLINE entry).
+    leaf = (
+        BlockType.TABLE.encode(6)
+        + Tagged16(0, 1).encode()
+        + TableEntryRaw(TableEntryType.INLINE, 1).encode()
+    )
+    blocks = [leaf]
+    child_digest = hashlib.sha256(leaf).digest()
+
+    heap_start = 4 + 2 * fanout
+    first = align_up(heap_start, 4)
+    pad = first - heap_start
+    for _ in range(levels):
+        link = child_digest + (1).to_bytes(4, "little")  # limit = 1
+        entries = [
+            TableEntryRaw(TableEntryType.LINK, first + LINK_SIZE * i)
+            for i in range(fanout)
+        ]
+        heap = b"\x00" * pad + link * fanout
+        blk = build_table_bytes(entries, heap, depth=0)
+        blocks.append(blk)
+        child_digest = hashlib.sha256(blk).digest()
+    return blocks
+
+
+def _links_dag_blocks(fanout: int, levels: int, depth: int = 4) -> list[bytes]:
+    """`levels` LINKS blocks, each with `fanout` links pointing to the single
+    block one level down (same digest, strictly-increasing limits 1..fanout).
+    Every LINKS block carries the same `depth` (default 4, the maximum), so the
+    per-edge depth-decrease rule is violated for all `levels` descents: a naive
+    traverser recurses `levels` deep, far past the 5-level (depth 4) bound."""
+    leaf = BlockType.DATA.encode(4) + Tagged16(0, 1).encode()  # empty u8[] leaf
+    blocks = [leaf]
+    child_digest = hashlib.sha256(leaf).digest()
+    # depth_field is a t16: depth in the parameters (3 bits), reserved = 0
+    depth_field = Tagged16(depth, 0).encode()
+    for _ in range(levels):
+        size = 4 + LINK_SIZE * fanout
+        body = b"".join(
+            child_digest + (i + 1).to_bytes(4, "little") for i in range(fanout)
+        )
+        blk = BlockType.LINKS.encode(size) + depth_field + body
+        blocks.append(blk)
+        child_digest = hashlib.sha256(blk).digest()
+    return blocks
+
+
+def _dag_bomb_vector(
+    name: str,
+    description: str,
+    blocks: list[bytes],
+    fanout: int,
+    levels: int,
+    extra: dict[str, t.Any] | None = None,
+) -> dict[str, t.Any]:
+    root_bytes = blocks[-1]
+    vector = {
+        "name": name,
+        "description": description,
+        "schema": SIMPLE_SCHEMA,
+        "root_digest": hashlib.sha256(root_bytes).hexdigest(),
+        "store": {hashlib.sha256(b).hexdigest(): b.hex() for b in blocks},
+        "fanout": fanout,
+        "levels": levels,
+        "unique_blocks": len(blocks),
+        "naive_block_validations": str(fanout**levels),
+    }
+    if extra:
+        vector.update(extra)
+    return vector
+
+
+def gen_link_dag_bombs() -> list[dict[str, t.Any]]:
+    vectors: list[dict[str, t.Any]] = []
+
+    fanout, levels = 24, 20
+    table_blocks = _table_link_dag_blocks(fanout, levels)
+    vectors.append(
+        _dag_bomb_vector(
+            "table_link_dag_bomb",
+            f"A {levels}-level chain of TABLEs, each with {fanout} LINK entries "
+            f"pointing at the same block one level down. The store holds only "
+            f"{len(table_blocks)} distinct blocks, but a validator that does not "
+            f"memoize by digest performs {fanout}**{levels} = {fanout**levels} "
+            f"block validations. A memoizing reader does {len(table_blocks)}.",
+            table_blocks,
+            fanout,
+            levels,
+        )
+    )
+
+    links_blocks = _links_dag_blocks(fanout, levels, depth=4)
+    vectors.append(
+        _dag_bomb_vector(
+            "links_dag_bomb",
+            f"A {levels}-level chain of LINKS blocks, each with {fanout} links "
+            f"pointing at the same block one level down ({fanout}**{levels} = "
+            f"{fanout**levels} root->leaf paths over {len(links_blocks)} distinct "
+            f"blocks). Every LINKS block carries depth=4 (the maximum), so the "
+            f"depth-decrease rule is violated at every one of the {levels} "
+            f"descents: a memoizing reader still visits {len(links_blocks)} "
+            f"blocks, but a naive recursive traverser both re-validates "
+            f"exponentially and descends {levels} levels past the depth-4 bound.",
+            links_blocks,
+            fanout,
+            levels,
+            extra={"link_depth": 4, "max_link_depth": 4},
         )
     )
 
@@ -1095,7 +1570,8 @@ def gen_negative() -> list[dict[str, t.Any]]:
 
 def main() -> None:
     pos = gen_positive()
-    neg = gen_negative()
+    neg = gen_negative() + gen_adversarial_negative()
+    bombs = gen_link_dag_bombs()
 
     (OUTPUT_DIR / "positive.json").write_text(
         json.dumps(pos, indent=2, ensure_ascii=False) + "\n"
@@ -1103,9 +1579,13 @@ def main() -> None:
     (OUTPUT_DIR / "negative.json").write_text(
         json.dumps(neg, indent=2, ensure_ascii=False) + "\n"
     )
+    (OUTPUT_DIR / "link-dag-bomb.json").write_text(
+        json.dumps(bombs, indent=2, ensure_ascii=False) + "\n"
+    )
 
     print(f"Generated {len(pos)} positive vectors -> vectors_json/positive.json")
     print(f"Generated {len(neg)} negative vectors -> vectors_json/negative.json")
+    print(f"Generated {len(bombs)} link-DAG bombs -> vectors_json/link-dag-bomb.json")
 
 
 if __name__ == "__main__":

@@ -8,12 +8,35 @@ from pathlib import Path
 
 import pytest
 
+from hashbuffers.codec import BlockType, Tagged16
+from hashbuffers.codec.table import TableEntryRaw, TableEntryType
 from hashbuffers.inspector import InspectionResult, inspect_and_format, inspect_block
 
 if t.TYPE_CHECKING:
     from _pytest.mark import ParameterSet
 
 VECTORS_DIR = Path(__file__).parent.parent / "vectors_json"
+
+# A minimal valid empty TABLE (4 bytes), used as an embeddable leaf sub-block.
+EMPTY_TABLE = BlockType.TABLE.encode(4) + Tagged16(0, 0).encode()
+
+
+def _table(entries: list[TableEntryRaw], heap: bytes, depth: int = 0) -> bytes:
+    size = 4 + 2 * len(entries) + len(heap)
+    return (
+        BlockType.TABLE.encode(size)
+        + Tagged16(depth, len(entries)).encode()
+        + b"".join(e.encode() for e in entries)
+        + heap
+    )
+
+
+def _nested_tables(levels: int) -> bytes:
+    """A chain of `levels` TABLEs, each embedding the next as a BLOCK at off 8."""
+    block = EMPTY_TABLE
+    for _ in range(levels):
+        block = _table([TableEntryRaw(TableEntryType.BLOCK, 8)], b"\x00\x00" + block)
+    return block
 
 
 def _load_vectors(name: str) -> list[dict[str, t.Any]]:
@@ -124,3 +147,43 @@ def test_inspect_nested_sub_blocks() -> None:
     assert result.details is not None
     assert "sub_blocks" in result.details
     assert "sub-block at vtable" in result.to_text(indent=0)
+
+
+def test_inspect_overlapping_blocks_not_descended() -> None:
+    # Two BLOCK entries pointing at the same offset (the second overlaps the
+    # first). heap_start = 4 + 2*2 = 8, so the child sits at offset 8.
+    block = _table(
+        [
+            TableEntryRaw(TableEntryType.BLOCK, 8),
+            TableEntryRaw(TableEntryType.BLOCK, 8),
+        ],
+        EMPTY_TABLE,
+    )
+    result = inspect_block(block)
+    text = result.to_text()
+    assert "incorrectly positioned" in text
+    # Only the first, correctly-positioned BLOCK is descended into.
+    assert result.details is not None
+    assert len(result.details.get("sub_blocks", [])) == 1
+
+
+def test_inspect_max_depth_limits_descent() -> None:
+    block = _nested_tables(5)
+    result = inspect_block(block, max_depth=2)
+    text = result.to_text()
+    assert "max depth 2 reached" in text
+    # 2 descents -> the original block plus 2 nested ones are shown.
+    assert text.count("TABLE block") == 3
+
+
+def test_inspect_and_format_honours_max_depth() -> None:
+    block = _nested_tables(5)
+    assert "max depth 1 reached" in inspect_and_format(block, max_depth=1)
+
+
+def test_inspect_deep_nest_is_bounded() -> None:
+    # A pathological 1000-level nest must not blow the inspector's stack.
+    block = _nested_tables(1000)
+    result = inspect_block(block)
+    assert result.block_type == "TABLE"
+    assert "max depth" in result.to_text()

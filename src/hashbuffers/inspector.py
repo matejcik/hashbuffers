@@ -22,6 +22,13 @@ from .codec import (
     Tagged16,
 )
 from .codec.table import TableEntryRaw, TableEntryType
+from .util import align_up
+
+# Default cap on how many levels of embedded sub-blocks to descend into. A valid
+# structure embeds at most 8 nested TABLEs plus a leaf, so 8 shows any valid
+# block in full; the cap exists to stop runaway descent into malformed blocks
+# (e.g. a TABLE nest that ignores the depth limit).
+DEFAULT_MAX_DEPTH = 8
 
 
 @dataclass
@@ -149,8 +156,16 @@ def _heap_slice(heap: bytes, offset: int, heap_start: int, length: int) -> bytes
     return heap[rel : rel + length]
 
 
-def inspect_block(data: bytes) -> InspectionResult:
-    """Inspect a block, decoding as much as possible even if invalid."""
+def inspect_block(
+    data: bytes, *, max_depth: int = DEFAULT_MAX_DEPTH, _depth: int = 0
+) -> InspectionResult:
+    """Inspect a block, decoding as much as possible even if invalid.
+
+    `max_depth` bounds how many levels of embedded sub-blocks are descended
+    into. Descent also stops at any BLOCK entry that is not correctly positioned
+    on the heap, so a malformed block cannot trick the inspector into unbounded
+    or exponential recursion (`_depth` is the internal recursion counter).
+    """
     result = InspectionResult()
 
     if len(data) < 2:
@@ -191,7 +206,7 @@ def inspect_block(data: bytes) -> InspectionResult:
     # Dispatch to type-specific inspection
     try:
         if block_type == BlockType.TABLE:
-            result.details = _inspect_table(block_data, result)
+            result.details = _inspect_table(block_data, result, max_depth, _depth)
         elif block_type == BlockType.DATA:
             result.details = _inspect_data(block_data, result)
         elif block_type == BlockType.SLOTS:
@@ -228,7 +243,32 @@ def _decode_table_lenient(data: bytes) -> TableBlock:
     return TableBlock(BlockType.TABLE, size, depth, vtable, heap)
 
 
-def _inspect_table(data: bytes, result: InspectionResult) -> dict[str, t.Any]:
+_FIXED_ENTRY_SIZE: dict[TableEntryType, int] = {
+    TableEntryType.DIRECT4: 4,
+    TableEntryType.DIRECT8: 8,
+    TableEntryType.LINK: Link.SIZE,
+}
+
+
+def _entry_heap_size(table: TableBlock, entry: TableEntryRaw) -> int | None:
+    """Best-effort heap size of a pointer entry, for tracking layout. Returns
+    None if it cannot be determined (e.g. a truncated BLOCK header)."""
+    if not isinstance(entry.type, TableEntryType):
+        return None
+    if entry.type in _FIXED_ENTRY_SIZE:
+        return _FIXED_ENTRY_SIZE[entry.type]
+    if entry.type == TableEntryType.BLOCK:
+        try:
+            _, size = BlockType.decode(table.get_heap_data(entry.offset, 2))
+            return size
+        except Exception:
+            return None
+    return None
+
+
+def _inspect_table(
+    data: bytes, result: InspectionResult, max_depth: int, depth: int
+) -> dict[str, t.Any]:
     details: dict[str, t.Any] = {}
 
     # Try full decode first; fall back to lenient parsing
@@ -244,20 +284,48 @@ def _inspect_table(data: bytes, result: InspectionResult) -> dict[str, t.Any]:
     heap_start = table.heap_start(len(table.vtable))
     details["depth"] = table.depth
 
-    # Format vtable entries
+    # Format vtable entries, descending only into correctly-positioned BLOCKs.
+    # We track the expected sequential heap position (as validation does) so
+    # that overlapping or out-of-place entries are flagged and NOT descended
+    # into -- this stops a malformed block (e.g. many BLOCK entries aimed at the
+    # same offset) from causing exponential re-descent.
     vtable_strs = []
     sub_blocks: list[tuple[int, InspectionResult]] = []
+    cursor = heap_start
     for i, entry in enumerate(table.vtable):
-        vtable_strs.append(
-            _format_vtable_entry(entry, table.heap, heap_start, table.size)
-        )
-        # Recursively inspect sub-blocks
+        entry_str = _format_vtable_entry(entry, table.heap, heap_start, table.size)
+
+        is_pointer = isinstance(entry.type, TableEntryType) and entry.type.is_pointer()
+        positioned = True
+        if is_pointer:
+            expected = align_up(cursor, 4)
+            positioned = entry.offset == expected
+            size = _entry_heap_size(table, entry)
+            if positioned and size is not None:
+                cursor = expected + size
+            if not positioned:
+                entry_str += " [incorrectly positioned]"
+
         if entry.type == TableEntryType.BLOCK:
-            try:
-                sub_data = table.get_heap_data(entry.offset)
-                sub_blocks.append((i, inspect_block(sub_data)))
-            except Exception:
-                pass
+            if not positioned:
+                pass  # do not descend into a misplaced sub-block
+            elif depth >= max_depth:
+                entry_str += f" [max depth {max_depth} reached, not descended]"
+            else:
+                try:
+                    sub_data = table.get_heap_data(entry.offset)
+                    sub_blocks.append(
+                        (
+                            i,
+                            inspect_block(
+                                sub_data, max_depth=max_depth, _depth=depth + 1
+                            ),
+                        )
+                    )
+                except Exception:
+                    pass
+
+        vtable_strs.append(entry_str)
 
     details["vtable"] = vtable_strs
     if sub_blocks:
@@ -350,9 +418,11 @@ def _inspect_links(data: bytes, result: InspectionResult) -> dict[str, t.Any]:
     return details
 
 
-def inspect_and_format(data: bytes, *, as_json: bool = False) -> str:
+def inspect_and_format(
+    data: bytes, *, as_json: bool = False, max_depth: int = DEFAULT_MAX_DEPTH
+) -> str:
     """Inspect a block and return formatted output."""
-    result = inspect_block(data)
+    result = inspect_block(data, max_depth=max_depth)
     if as_json:
         return json.dumps(result.to_dict(), indent=2)
     return result.to_text()

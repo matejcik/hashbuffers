@@ -54,10 +54,10 @@ Dump/load schema as JSON. `dump_schema(root_cls)` walks `HashBuffer` hierarchy. 
 Simple `BlockStore()`: `store(block) → digest`, `fetch(digest) → Block`. Plain SHA256. In-memory dict backend.
 
 ### `src/hashbuffers/inspector.py`
-Block inspector: `inspect_block()`, `inspect_and_format()`. Fault-tolerant decoding with human-readable text or JSON output. Used by the CLI.
+Block inspector: `inspect_block()`, `inspect_and_format()`. Fault-tolerant decoding with human-readable text or JSON output. Used by the CLI. Sub-block descent is **bounded**: it stops at `max_depth` levels (default `DEFAULT_MAX_DEPTH=8`) and does not descend into `BLOCK` entries that are not correctly positioned on the heap (`_entry_heap_size` tracks the sequential cursor). This keeps malformed blocks — deeply nested or overlapping — from causing unbounded/exponential recursion.
 
 ### `src/hashbuffers/__main__.py`
-CLI entry point (`hashbuffers` script). Decodes hex/base64 args or stdin, calls `inspect_and_format()`.
+CLI entry point (`hashbuffers` script). Decodes hex/base64 args or stdin, calls `inspect_and_format()`. Flags: `--json`, `--max-depth`.
 
 ### `src/hashbuffers/trezorproto.py`
 Converts trezorlib `protobuf.MessageType` ↔ hashbuffers. Maps protobuf field tags to vtable indices (tag-1). Type mapping: uint32→U32, sint32→I32, enum→EnumType(U16), message→recursive.
@@ -118,7 +118,7 @@ Converts trezorlib `protobuf.MessageType` ↔ hashbuffers. Maps protobuf field t
 ### Integration tests
 | Test file | Tests for |
 |---|---|
-| `tests/test_vectors_json.py` | JSON test vectors (positive: decode + encode roundtrip + exact bytes; negative: expected failures) |
+| `tests/test_vectors_json.py` | JSON test vectors (positive: decode + encode roundtrip + exact bytes; negative: expected failures; link-DAG bombs: valid-per-block, memoized-traversal check) |
 | `tests/test_schema_json.py` | `dump_schema` / `load_schema` roundtrip |
 | `tests/test_schema_coverage.py` | Schema coverage checks |
 | `tests/test_trezorproto.py` | trezorlib ↔ hashbuffers bridge |
@@ -138,6 +138,13 @@ Vector names: `inline_int`, `all_primitives`, `signed_negative`, `bool_field`, `
 Each vector has same shape plus `error` description. Test: `test_decode_fails` (decode must raise).
 
 Vector names: `reserved_header_bit`, `table_too_small`, `table_depth_violation`, `entry_offset_oob`, `link_not_4_aligned`, `link_limit_zero`, `block_not_4_aligned`, `subblock_exceeds_parent`, `slots_bad_sentinel`, `slots_decreasing_offsets`, `links_reserved_nonzero`, `links_not_increasing`, `wrong_block_type`, `direct4_not_4_aligned`, `direct8_not_4_aligned`, `fixed_array_block_misaligned`, `data_align_power_reserved`, `data_elem_info_reserved_bit`, `table_overlapping_entries`, `table_layout_gap`, `table_trailing_padding`
+
+Adversarial negatives (resource-exhaustion / off-by-one bounds; all must be rejected, cheaply and safely): `deep_nested_table` (1023 embedded TABLEs, depth limit ignored → stack-overflow trap), `table_overlap_dag_bomb` (8-level nest that **upholds** the depth limit but each level's 508 BLOCK entries all point at the same child → 508⁸ paths; rejected at the second overlapping entry via the non-overlap rule), `self_embedding_block` (BLOCK offset 0 → self-recursion), `data_elem_size_zero` (stride 0 → divide-by-zero), `table_last_entry_overrun_by_one`, `table_trailing_byte`, `table_count_overflow_by_one`, `slots_sentinel_over_by_one`, `slots_sentinel_under_by_one`, `data_length_off_by_one`, `links_size_off_by_one`, `direct4_overflows_size_max` (DIRECT4 at offset 8188 in a max-size 8191-byte block → read ends at 8192, 1 past SIZE_MAX). Note: DATA/SLOTS/LINKS-defect vectors (including the pre-existing `slots_*`/`links_*`/`data_too_small`) are **embedded as a BLOCK entry of a root TABLE** (via `embed_in_table`), because the harness decodes the root as a TABLE — a bare sub-block as root would reject only for being the wrong block type.
+
+### Link-DAG bombs (`link-dag-bomb.json`)
+Well-formed *per block* (each block decodes + validates standalone, digests match) but the link graph is a resource-exhaustion trap: each block links to one shared child with high fan-out, so the store holds `levels + 1` blocks yet there are `fanout ** levels` root→leaf paths. Test class `TestLinkDagBombs`: `test_root_validates` + `test_memoized_traversal_is_linear` (a digest-memoizing whole-graph walk visits each unique block once). These cannot be negatives: a single-block validator correctly accepts every block and does not follow links.
+
+Vector names: `table_link_dag_bomb` (20 TABLEs, each with 24 LINK entries to the same next block), `links_dag_bomb` (20 LINKS blocks, each with 24 links to the same next block, **all depth 4** — also ignores the link-tree depth limit, so a naive recursive traverser descends 20 levels past the depth-4 bound). Both: 21 unique blocks, 24²⁰ ≈ 4×10²⁷ paths.
 
 ## TABLE Heap Layout Rule
 

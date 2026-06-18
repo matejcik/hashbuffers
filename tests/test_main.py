@@ -89,3 +89,16 @@ def test_main_stdin(
     main()
     out = capsys.readouterr().out
     assert "TABLE block" in out
+
+
+def test_main_max_depth(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A 3-level nested TABLE; --max-depth 1 stops descent after one level.
+    inner = bytes.fromhex("04000000")  # empty TABLE
+    level1 = bytes.fromhex("0c0001000880") + b"\x00\x00" + inner
+    level2 = bytes.fromhex("140001000880") + b"\x00\x00" + level1
+    monkeypatch.setattr(sys, "argv", ["hashbuffers", "--max-depth", "1", level2.hex()])
+    main()
+    out = capsys.readouterr().out
+    assert "max depth 1 reached" in out

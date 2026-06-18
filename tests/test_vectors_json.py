@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from hashbuffers.codec import Block, LinksBlock, TableBlock, decode_block
+from hashbuffers.codec.table import TableEntryType
 from hashbuffers.data_model.array import (
     BlockArrayType,
     BytestringArrayType,
@@ -240,3 +242,62 @@ class TestNegativeVectors:
             decoded = schema.decode_root(root_bytes, store)
             # force lazy evaluation of all fields
             _decoded_to_json(decoded, schema.root.type.fields, schema)
+
+
+# ---- Link-DAG bombs ----
+#
+# Every block here is well-formed (decodes + validates standalone, digests
+# match), but the link graph is a resource-exhaustion trap: each block links to
+# a single shared child with high fan-out, so there are `fanout ** levels`
+# root->leaf paths over only `levels + 1` distinct blocks. A reader that
+# validates or traverses the reachable structure MUST memoize by digest; a naive
+# per-path reader does exponential work (the LINKS variant additionally ignores
+# the depth limit, so a naive recursive traverser also overflows). We verify the
+# root validates and that a memoizing whole-graph walk touches each block once.
+
+LINK_DAG_BOMB_VECTORS = _load_vectors("link-dag-bomb.json")
+
+
+def _child_digests(block: Block) -> list[bytes]:
+    """Digests of the store blocks directly referenced by LINK entries."""
+    digests: list[bytes] = []
+    if isinstance(block, TableBlock):
+        for i, raw in enumerate(block.vtable):
+            if raw.type == TableEntryType.LINK:
+                digests.append(block.get_entry(i).link.digest)  # type: ignore[attr-defined]
+    elif isinstance(block, LinksBlock):
+        digests.extend(link.digest for link in block.links)
+    return digests
+
+
+@pytest.mark.parametrize(
+    "vector",
+    LINK_DAG_BOMB_VECTORS,
+    ids=[v["name"] for v in LINK_DAG_BOMB_VECTORS],
+)
+class TestLinkDagBombs:
+    def test_root_validates(self, vector: dict[str, t.Any]) -> None:
+        """The root block is well-formed: validating it must succeed."""
+        store = _build_store(vector)
+        root_bytes = store.blocks[bytes.fromhex(vector["root_digest"])]
+        decode_block(root_bytes)  # decodes + validates
+
+    def test_memoized_traversal_is_linear(self, vector: dict[str, t.Any]) -> None:
+        """A whole-graph validator that memoizes by digest visits each unique
+        block exactly once, regardless of how many redundant paths reach it."""
+        store = _build_store(vector)
+        root_digest = bytes.fromhex(vector["root_digest"])
+
+        seen: set[bytes] = set()
+        queue: list[bytes] = [root_digest]
+        while queue:
+            digest = queue.pop()
+            if digest in seen:
+                continue
+            seen.add(digest)
+            block = store.fetch(digest)  # validates + verifies digest
+            queue.extend(_child_digests(block))
+
+        assert len(seen) == len(store.blocks)
+        if "unique_blocks" in vector:
+            assert len(seen) == vector["unique_blocks"]

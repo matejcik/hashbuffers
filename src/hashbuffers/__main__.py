@@ -13,7 +13,7 @@ import argparse
 import base64
 import sys
 
-from .inspector import inspect_and_format
+from .inspector import DEFAULT_MAX_DEPTH, inspect_and_format
 
 
 def _try_decode(text: str) -> bytes:
@@ -76,6 +76,15 @@ def main() -> None:
         dest="as_json",
         help="Output as JSON",
     )
+    parser.add_argument(
+        "--max-depth",
+        type=int,
+        default=DEFAULT_MAX_DEPTH,
+        help=(
+            "Maximum levels of embedded sub-blocks to descend into "
+            f"(default: {DEFAULT_MAX_DEPTH})"
+        ),
+    )
     args = parser.parse_args()
 
     if args.blocks:
@@ -92,7 +101,11 @@ def main() -> None:
     for i, block_data in enumerate(blocks):
         if i > 0 and not args.as_json:
             print()
-        print(inspect_and_format(block_data, as_json=args.as_json))
+        print(
+            inspect_and_format(
+                block_data, as_json=args.as_json, max_depth=args.max_depth
+            )
+        )
 
 
 if __name__ == "__main__":
