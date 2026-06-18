@@ -1,7 +1,7 @@
 import typing as t
 from dataclasses import dataclass
 
-from .base import SIZE_MAX, Block, BlockType, check_bounds
+from .base import SIZE_MAX, Block, BlockType, Tagged16, check_bounds
 from .io import Reader, Writer
 
 
@@ -68,8 +68,8 @@ class LinksBlock(Block[Link]):
 
     def _encode_without_validation(self) -> bytes:
         w = self._start_encode()
-        depth_field = (self.reserved_bits << 3) | self.depth
-        w.write_uint(size=2, value=depth_field)
+        depth_field = Tagged16(parameters=self.depth, number=0)
+        w.write(depth_field.encode())
         for link in self.links:
             w.write(link.encode())
         return w.getvalue()
@@ -95,9 +95,7 @@ class LinksBlock(Block[Link]):
     @classmethod
     def _decode_without_validation(cls, data: bytes) -> t.Self:
         r, size = cls._start_decode(data)
-        depth_field = r.read_uint(2)
-        depth = depth_field & 0x7
-        reserved_bits = depth_field >> 3
+        depth_field = Tagged16.decode(r.read_exact(2))
         data_size = size - 4
         if data_size % Link.SIZE != 0:
             raise ValueError(
@@ -110,7 +108,11 @@ class LinksBlock(Block[Link]):
         r.done()
 
         return cls(
-            cls.BLOCK_TYPE, size, links, depth=depth, reserved_bits=reserved_bits
+            cls.BLOCK_TYPE,
+            size,
+            links,
+            depth=depth_field.parameters,
+            reserved_bits=depth_field.number,
         )
 
     def __len__(self) -> int:
