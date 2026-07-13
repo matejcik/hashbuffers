@@ -328,28 +328,23 @@ Non-delimited array spanning the `size` of the block.
 The block header is followed by a `t16` element info field with the following
 structure:
 
-- `align_power` 2 bits: power-of-two element alignment. The actual alignment is
-  `2 ^ align_power`:
+- `stride` 13 bits: per-element stride in bytes. This is the distance between
+  the starts of two consecutive elements in the array. MUST NOT be zero.
 
-  | `align_power` | Alignment |
-  | ------------- | --------- |
-  | 0             | 1         |
-  | 1             | 2         |
-  | 2             | 4         |
-  | 3             | Reserved  |
+  `stride` includes any inter-element alignment padding, so that
+  `count * stride` gives the exact size of the element data region. This mirrors
+  the semantics of `sizeof` in C, where the reported size of a type already
+  includes trailing padding to a multiple of its alignment, ensuring that
+  arrays of the type are correctly laid out.
 
-- `reserved` 1 bit: MUST be zero. Reserved for future use.
-- `elem_size` 13 bits: unpadded element size in bytes. MUST NOT be zero.
+- `reserved` 3 bits: all MUST be zero. Reserved for future use.
 
 `DATA` blocks represent arrays of fixed-size elements. Element data is packed
-directly after `elem_info`, starting at offset 4. Together, `align_power` and
-`elem_size` determine the per-element stride:
+directly after `elem_info`, starting at offset 4. Element `i` lives at offset
+`4 + i * stride`, and the element count is `count = (size - 4) / stride`.
 
-- `stride` is `elem_size` rounded up to a multiple of the
-  element alignment. Element `i` lives at offset `4 + i * stride`.
-- element count is `count = (size - 4) / stride`.
-
-The stride ensures every element sits at its required alignment (1, 2, or 4)
+The writer MUST choose a `stride` that is a multiple of the element's alignment
+requirement, so that every element sits at its required alignment (1, 2, or 4)
 relative to the block start. Trailing padding after the last element is always
 included, so the block size is always exactly `4 + count * stride`.
 
@@ -358,13 +353,13 @@ An empty array is a block of size 4: just the two `t16` headers.
 Upon receiving a `DATA` block, a reader MUST perform these validation steps:
 
 1. Block size is at least 4.
-2. `align_power` is 0, 1, or 2.
-3. The `reserved` bit of `elem_info` is zero.
-4. `elem_size != 0`.
-5. `size - 4` is a multiple of `stride`.
+2. The `reserved` bits of `elem_info` are zero.
+3. `stride != 0`.
+4. `size - 4` is a multiple of `stride`.
 
-A schema-aware reader SHOULD additionally verify that the `elem_info` field
-matches the expected element size and alignment from the schema.
+A schema-aware reader SHOULD additionally verify that `stride` matches the
+expected value derived from the schema, that is, the schema element size rounded
+up to a multiple of the element's alignment.
 
 A block that fails any of these checks MUST be rejected.
 
@@ -655,6 +650,12 @@ of any of its components, that is, the largest inner primitive type. In a
 heterogeneous type, implementations MUST ensure that all individual sub-fields
 are correctly aligned.
 
+The size of a composite type is its stride: it MUST be a multiple of the type's
+alignment, including any trailing padding needed to reach that multiple. This
+matches C `sizeof` semantics and ensures that the type can be used as an element
+of a `DATA` array without additional padding. When such a type is stored in a
+`DATA` block, its `stride` field is exactly this size.
+
 When a custom fixed-size type is a direct member of a `TABLE`, it MUST be stored
 as, whichever applies first:
 
@@ -662,11 +663,12 @@ as, whichever applies first:
 * `DIRECT8` if its size is at most 8
 * `BLOCK` embedding a `DATA` sub-block otherwise.
 
-When storing a fixed-size array as `DATA`, its `elem_size` is the element size,
-and element count (for link `limit`s) is the number of elements in the array.
+When storing a fixed-size array as `DATA`, the `stride` field is the element's
+stride (its size including alignment padding, as described above), and element
+count (for link `limit`s) is the number of elements in the array.
 
-For a heterogeneous type, `elem_size` SHOULD be set to the total size of the
-composite type, and element count to 1.
+For a heterogeneous type stored as a single-element array, `stride` is the total
+size of the composite type, and element count is 1.
 
 #### Fixed-size arrays
 
