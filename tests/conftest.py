@@ -1,8 +1,8 @@
 import pytest
 
-from hashbuffers.store import BlockStore
+from hashbuffers.store import BlockStore, MemoryBlockStore
 
 
 @pytest.fixture
-def store():
-    return BlockStore()
+def store() -> BlockStore:
+    return MemoryBlockStore()
