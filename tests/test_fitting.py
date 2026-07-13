@@ -65,7 +65,7 @@ class TestFitTable:
         assert block[0].to_int(8, False) == 0xDEAD_BEEF_CAFE_BABE  # type: ignore
 
     def test_stored_block_field(self, store):
-        inner = DataBlock.build(b"nested payload", elem_size=1, elem_align=1)
+        inner = DataBlock.build(b"nested payload", stride=1)
         table = Table([BlockEntry(inner)])
         block = table.build(store)
         result = block[0]
@@ -85,7 +85,7 @@ class TestFitTable:
 
     def test_mixed_fields(self, store):
         """Table with a mix of INLINE, DIRECT4, BLOCK, LINK, and NULL."""
-        inner = DataBlock.build(b"sub", elem_size=1, elem_align=1)
+        inner = DataBlock.build(b"sub", stride=1)
         fields = [
             InlineIntEntry.from_int(0, False),  # 0: INLINE
             NULL_ENTRY,  # 1: NULL
@@ -106,15 +106,13 @@ class TestFitTable:
     def test_small_stored_block_auto_embedded(self, store):
         """StoredBlocks ≤ 36 bytes must NOT become LINK even if block is tight."""
         small_data = b"\x00" * 32  # 36 bytes encoded (with 4-byte headers)
-        must_embed = DataBlock.build(small_data, elem_size=1, elem_align=1)
+        must_embed = DataBlock.build(small_data, stride=1)
         # space consumed: header + entry_count + two entries + data block headers + small_data
         space_consumed = 2 + 2 + 2 * 2 + 4 + len(small_data)
         # space available for block data: SIZE_MAX - space_consumed - 4 (for data block headers)
         space_available = SIZE_MAX - space_consumed - 4
         # ...but the block is 1 byte too large
-        can_outlink = DataBlock.build(
-            b"x" * (space_available + 1), elem_size=1, elem_align=1
-        )
+        can_outlink = DataBlock.build(b"x" * (space_available + 1), stride=1)
         assert len(must_embed.encode()) <= Link.SIZE
         assert len(can_outlink.encode()) > Link.SIZE
         # put `can_outlink` first; both cannot fit in one SIZE_MAX table
@@ -125,7 +123,7 @@ class TestFitTable:
 
     def test_overflow_to_link(self, store):
         """StoredBlock too large for block overflows to LINK."""
-        large_inner = DataBlock.build(b"x" * 8187, elem_size=1, elem_align=1)
+        large_inner = DataBlock.build(b"x" * 8187, stride=1)
         large_block = BlockEntry(large_inner)
 
         # Table overhead makes this impossible to embed under SIZE_MAX.
@@ -136,10 +134,8 @@ class TestFitTable:
     def test_block_entry_with_odd_sized_inner_padded_to_4(self, store):
         """An odd-sized inner block must be followed by 4-byte padding."""
         # Use a 3-byte DataBlock (7 bytes with headers): odd total size
-        odd_block = BlockEntry(
-            DataBlock.build(b"\x01\x02\x03", elem_size=1, elem_align=1)
-        )
-        inner = DataBlock.build(b"\xaa", elem_size=1, elem_align=1)
+        odd_block = BlockEntry(DataBlock.build(b"\x01\x02\x03", stride=1))
+        inner = DataBlock.build(b"\xaa", stride=1)
         block_entry = BlockEntry(inner)
         table = Table([NULL_ENTRY, odd_block, block_entry])
         block = table.build(store)
@@ -155,7 +151,7 @@ class TestFitTable:
         """outlink() converts BlockEntry to LinkEntry."""
         from hashbuffers.fitting import outlink
 
-        inner = DataBlock.build(b"payload", elem_size=1, elem_align=1)
+        inner = DataBlock.build(b"payload", stride=1)
         result = outlink(BlockEntry(inner), store)
         assert isinstance(result, LinkEntry)
 
@@ -170,13 +166,9 @@ class TestFitTable:
         """A table can be fittable only if an earlier embedded block is later outlinked."""
         entries: list[TableEntry] = [
             # First large block fits inline, a greedy algorithm puts it in
-            BlockEntry(
-                DataBlock.build(b"x" * (SIZE_MAX - 30), elem_size=1, elem_align=1)
-            ),
+            BlockEntry(DataBlock.build(b"x" * (SIZE_MAX - 30), stride=1)),
             # Second large block then overflows and a greedy algorithm can't fit it
-            BlockEntry(
-                DataBlock.build(b"x" * (SIZE_MAX - 29), elem_size=1, elem_align=1)
-            ),
+            BlockEntry(DataBlock.build(b"x" * (SIZE_MAX - 29), stride=1)),
         ]
         table = Table(entries)
 

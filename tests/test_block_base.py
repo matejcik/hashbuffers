@@ -18,7 +18,7 @@ from hashbuffers.codec.table import (
 
 
 def test_block_validate_size_mismatch():
-    block = DataBlock(BlockType.DATA, 1, b"", 1, 1)
+    block = DataBlock(BlockType.DATA, 1, b"", 1)
     with pytest.raises(ValueError, match="does not match declared size"):
         block.validate()
 
@@ -31,13 +31,13 @@ def test_block_minimum_size_rejected():
     has compute_size=4 (two t16 headers). Any block with size < 4 will
     fail the size mismatch check. This test verifies that.
     """
-    block = DataBlock(BlockType.DATA, 1, b"", 1, 1)
+    block = DataBlock(BlockType.DATA, 1, b"", 1)
     with pytest.raises(ValueError):
         block.validate()
 
 
 def test_decode_block_roundtrip_data():
-    data = DataBlock.build(b"payload", elem_size=1, elem_align=1).encode()
+    data = DataBlock.build(b"payload", stride=1).encode()
     block = decode_block(data)
     assert isinstance(block, DataBlock)
     assert bytes(block.get_data()) == b"payload"
@@ -63,6 +63,6 @@ def test_decode_block_roundtrip_links():
 
 def test_decode_block_rejects_trailing_data():
     """decode_block with exact=True (default) must reject trailing bytes."""
-    encoded = DataBlock.build(b"x", elem_size=1, elem_align=1).encode()
+    encoded = DataBlock.build(b"x", stride=1).encode()
     with pytest.raises(IOError, match="Unparsed trailing data"):
         decode_block(encoded + b"trailing")

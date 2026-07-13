@@ -24,7 +24,7 @@ from hashbuffers.data_model.array import (
 from hashbuffers.data_model.common import FieldType
 from hashbuffers.data_model.struct import StructField, StructType
 from hashbuffers.schema_json import LoadedSchema, load_schema
-from hashbuffers.store import BlockStore
+from hashbuffers.store import MemoryBlockStore
 
 VECTORS_DIR = Path(__file__).parent.parent / "vectors_json"
 
@@ -33,8 +33,8 @@ def _load_vectors(name: str) -> list[dict[str, t.Any]]:
     return json.loads((VECTORS_DIR / name).read_text())
 
 
-def _build_store(vector: dict[str, t.Any]) -> BlockStore:
-    store = BlockStore()
+def _build_store(vector: dict[str, t.Any]) -> MemoryBlockStore:
+    store = MemoryBlockStore()
     for digest_hex, block_hex in vector["store"].items():
         digest = bytes.fromhex(digest_hex)
         block_data = bytes.fromhex(block_hex)
@@ -180,7 +180,7 @@ class TestPositiveVectors:
         schema = load_schema(vector["schema"])
         store = _build_store(vector)
         root_digest = bytes.fromhex(vector["root_digest"])
-        root_bytes = store.blocks[root_digest]
+        root_bytes = store.fetch_bytes(root_digest)
 
         decoded = schema.decode_root(root_bytes, store)
         result = _decoded_to_json(decoded, schema.root.type.fields, schema)
@@ -192,7 +192,7 @@ class TestPositiveVectors:
             vector["message"], schema.root.type.fields, schema
         )
 
-        encode_store = BlockStore()
+        encode_store = MemoryBlockStore()
         entry = schema.root.type.encode(encodable, encode_store)
         root_bytes = entry.encode()
         encode_store.store_bytes(root_bytes)
@@ -209,10 +209,11 @@ class TestPositiveVectors:
             vector["message"], schema.root.type.fields, schema
         )
 
-        encode_store = BlockStore()
+        encode_store = MemoryBlockStore()
         entry = schema.root.type.encode(encodable, encode_store)
         root_bytes = entry.encode()
-        root_digest = encode_store.store_bytes(root_bytes)
+        encode_store.store_bytes(root_bytes)
+        root_digest = encode_store.digest(root_bytes)
 
         assert root_digest.hex() == vector["root_digest"]
         expected_store = {
@@ -236,7 +237,7 @@ class TestNegativeVectors:
         schema = load_schema(vector["schema"])
         store = _build_store(vector)
         root_digest = bytes.fromhex(vector["root_digest"])
-        root_bytes = store.blocks[root_digest]
+        root_bytes = store.fetch_bytes(root_digest)
 
         with pytest.raises((ValueError, Exception)):
             decoded = schema.decode_root(root_bytes, store)
@@ -279,7 +280,7 @@ class TestLinkDagBombs:
     def test_root_validates(self, vector: dict[str, t.Any]) -> None:
         """The root block is well-formed: validating it must succeed."""
         store = _build_store(vector)
-        root_bytes = store.blocks[bytes.fromhex(vector["root_digest"])]
+        root_bytes = store.fetch_bytes(bytes.fromhex(vector["root_digest"]))
         decode_block(root_bytes)  # decodes + validates
 
     def test_memoized_traversal_is_linear(self, vector: dict[str, t.Any]) -> None:
@@ -298,6 +299,6 @@ class TestLinkDagBombs:
             block = store.fetch(digest)  # validates + verifies digest
             queue.extend(_child_digests(block))
 
-        assert len(seen) == len(store.blocks)
+        assert len(seen) == len(store)
         if "unique_blocks" in vector:
             assert len(seen) == vector["unique_blocks"]

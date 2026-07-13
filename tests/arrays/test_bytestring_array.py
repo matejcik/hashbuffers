@@ -32,7 +32,7 @@ class TestBytestringArrayBasic:
 class TestBytestringArrayTypeChecks:
     def test_leaf_to_list_rejects_data_block(self):
         arr = BytestringArray.__new__(BytestringArray)
-        block = DataBlock.build(b"data", elem_size=1, elem_align=1)
+        block = DataBlock.build(b"data", stride=1)
         with pytest.raises(ValueError, match="SlotsBlock or TableBlock"):
             arr.leaf_to_list(block)
 

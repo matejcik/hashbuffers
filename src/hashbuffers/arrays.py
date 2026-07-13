@@ -24,7 +24,7 @@ from .codec import (
 from .codec.table import LinkEntry, TableEntry
 from .fitting import BlockEntry, Table, outlink
 from .store import BlockStore
-from .util import align_up
+from .util import align_up, unpack_flat_array
 
 T = t.TypeVar("T")
 EntryType = t.TypeVar("EntryType")
@@ -253,31 +253,25 @@ class DataArray(TreeArray[T, bytes, bytes]):
         self,
         root: Block,
         store: BlockStore,
-        elem_size: int,
-        elem_align: int,
+        stride: int,
         decode_element: t.Callable[[bytes], T] = lambda x: x,
     ) -> None:
         super().__init__(root, store, decode_element)
-        self.elem_size = elem_size
-        self.elem_align = elem_align
+        self.stride = stride
 
     def _verify_leaf(self, leaf: Block) -> DataBlock:
         if not isinstance(leaf, DataBlock):
             raise ValueError(f"Expected DATA leaf, got {type(leaf).__name__}")
-        if leaf.elem_size != self.elem_size:
+        if leaf.stride != self.stride:
             raise ValueError(
-                f"DATA block elem_size {leaf.elem_size} does not match "
-                f"expected {self.elem_size}"
-            )
-        if leaf.elem_align != self.elem_align:
-            raise ValueError(
-                f"DATA block elem_align {leaf.elem_align} does not match "
-                f"expected {self.elem_align}"
+                f"DATA block stride {leaf.stride} does not match "
+                f"expected {self.stride}"
             )
         return leaf
 
     def leaf_to_list(self, leaf: Block) -> t.Sequence[bytes]:
-        return list(self._verify_leaf(leaf))
+        verified = self._verify_leaf(leaf)
+        return list(unpack_flat_array(verified.data, self.stride))
 
     def entry_to_element(self, entry: bytes) -> bytes:
         return entry
@@ -365,43 +359,35 @@ class TableArray(TreeArray[T, Block, Block | Link]):
 def build_bytestring_tree(data: bytes, store: BlockStore) -> Block:
     """Build a bytestring tree from a list of bytes."""
     if not data:
-        return DataBlock.build(b"", elem_size=1, elem_align=1)
+        return DataBlock.build(b"", stride=1)
 
     blocks: list[Block] = []
     max_data_size = SIZE_MAX - 4  # block header + elem_info
     for i in range(0, len(data), max_data_size):
         chunk = data[i : i + max_data_size]
-        block = DataBlock.build(chunk, elem_size=1, elem_align=1)
+        block = DataBlock.build(chunk, stride=1)
         blocks.append(block)
     return linktree_reduce(blocks, store)
 
 
-def build_data_array(
-    elements: list[bytes],
-    elem_size: int,
-    elem_align: int,
-    store: BlockStore,
-) -> Block:
+def build_data_array(elements: list[bytes], stride: int, store: BlockStore) -> Block:
     """Build a DATA array, possibly spanning multiple blocks as a link tree.
 
-    All elements must be the same size. `elem_size` is the unpadded element size,
-    used for the DATA block's elem_info header (and verified against elements).
+    All elements must be the same size. `stride` is the per-element stride
+    (including alignment padding) used for the DATA block's elem_info header.
     """
     if not elements:
-        return DataBlock.build(b"", elem_size=elem_size, elem_align=elem_align)
+        return DataBlock.build(b"", stride=stride)
 
-    padded = align_up(elem_size, elem_align)
-    max_elems_per_block = (SIZE_MAX - 4) // padded
+    max_elems_per_block = (SIZE_MAX - 4) // stride
 
     if max_elems_per_block == 0:
-        raise ValueError(
-            f"Element size {elem_size} (padded {padded}) too large for block"
-        )
+        raise ValueError(f"Stride {stride} too large for block")
 
     # Chunk into multiple blocks
     blocks: list[Block] = []
     for chunk in itertools.batched(elements, max_elems_per_block):
-        block = DataBlock.build_array(list(chunk), align=elem_align)
+        block = DataBlock.build_array(list(chunk), stride=stride)
         blocks.append(block)
 
     return linktree_reduce(blocks, store)

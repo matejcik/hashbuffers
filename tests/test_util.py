@@ -1,4 +1,4 @@
-"""Unit tests for hashbuffers.util — padded_element_size, pack/unpack_flat_array."""
+"""Unit tests for hashbuffers.util — align_up, pack/unpack_flat_array."""
 
 import pytest
 
@@ -10,7 +10,7 @@ from hashbuffers.util import (
 )
 
 
-class TestPaddedElementSize:
+class TestAlignUp:
     def test_no_padding_needed(self):
         assert align_up(4, 4) == 4
 
@@ -40,6 +40,10 @@ class TestPackFlatArray:
         with pytest.raises(ValueError, match="same length"):
             pack_flat_array([b"\x01", b"\x02\x03"], 1)
 
+    def test_elem_larger_than_stride_raises(self):
+        with pytest.raises(ValueError, match="exceeds stride"):
+            pack_flat_array([b"\x01\x02\x03"], 2)
+
 
 class TestUnpackFlatArray:
     def test_roundtrip_with_pack(self):
@@ -53,12 +57,18 @@ class TestUnpackFlatArray:
             list(unpack_flat_array(b"\x01\x02\x03\x04\x05", 4, 4))
 
     def test_strips_padding(self):
-        # 2-byte elements with align=4 → padded to 4 bytes each
+        # 2-byte elements with stride=4 → padded to 4 bytes each
         packed = pack_flat_array([b"\x01\x02", b"\x03\x04"], 4)
         result = list(unpack_flat_array(packed, 2, 4))
         assert len(result) == 2
         assert bytes(result[0]) == b"\x01\x02"
         assert bytes(result[1]) == b"\x03\x04"
+
+    def test_no_padding_when_elem_size_equals_stride(self):
+        # When elem_size == stride, no padding is stripped
+        packed = pack_flat_array([b"\x01\x02\x03\x04"], 4)
+        result = list(unpack_flat_array(packed, 4, 4))
+        assert bytes(result[0]) == b"\x01\x02\x03\x04"
 
 
 class TestBitLength:

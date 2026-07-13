@@ -9,7 +9,7 @@ from hashbuffers.store import BlockNotFound, MemoryBlockStore
 class TestMemoryBlockStore:
     def test_store_and_fetch_roundtrip(self):
         store = MemoryBlockStore()
-        block = DataBlock.build(b"hello", elem_size=1, elem_align=1)
+        block = DataBlock.build(b"hello", stride=1)
         digest = store.store(block)
         fetched = store.fetch(digest)
         assert isinstance(fetched, DataBlock)
@@ -22,7 +22,7 @@ class TestMemoryBlockStore:
 
     def test_contains_true_after_store(self):
         store = MemoryBlockStore()
-        block = DataBlock.build(b"data", elem_size=1, elem_align=1)
+        block = DataBlock.build(b"data", stride=1)
         digest = store.store(block)
         assert digest in store
 
@@ -36,15 +36,15 @@ class TestMemoryBlockStore:
 
     def test_len_after_stores(self):
         store = MemoryBlockStore()
-        block1 = DataBlock.build(b"one", elem_size=1, elem_align=1)
-        block2 = DataBlock.build(b"two", elem_size=1, elem_align=1)
+        block1 = DataBlock.build(b"one", stride=1)
+        block2 = DataBlock.build(b"two", stride=1)
         store.store(block1)
         store.store(block2)
         assert len(store) == 2
 
     def test_fetch_corrupted_raises(self):
         store = MemoryBlockStore()
-        block = DataBlock.build(b"data", elem_size=1, elem_align=1)
+        block = DataBlock.build(b"data", stride=1)
         digest = store.store(block)
         # Tamper with stored data
         store.blocks[digest] = b"\xff" * len(store.blocks[digest])

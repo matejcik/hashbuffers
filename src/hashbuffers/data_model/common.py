@@ -1,6 +1,8 @@
 import typing as t
 from abc import ABC, abstractmethod
 
+from hashbuffers.util import align_up
+
 from ..codec import Block, TableEntry
 from ..codec.table import BlockEntry, LinkEntry, NullEntry
 from ..store import BlockStore
@@ -39,6 +41,9 @@ class FixedFieldType(FieldType[T]):
     @abstractmethod
     def decode_bytes(self, data: bytes) -> T:
         raise NotImplementedError
+
+    def get_stride(self) -> int:
+        return align_up(self.get_size(), self.get_alignment())
 
 
 class BlockDecoderType(FieldType[T], t.Generic[T]):

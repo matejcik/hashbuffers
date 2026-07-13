@@ -27,13 +27,13 @@ class FixedArrayType(FixedFieldType[t.Sequence[T]]):
     count: int
 
     def __init__(self, element_type: FixedFieldType[T], count: int) -> None:
-        padded_size = align_up(element_type.get_size(), element_type.get_alignment())
-        # DATA block: 4-byte header (t16 block_header + t16 elem_info) + data
-        if not 0 <= (count * padded_size) <= (SIZE_MAX - 4):
-            raise ValueError(f"Array size {count * padded_size} is too large")
-
         self.element_type = element_type
         self.count = count
+        self.stride = element_type.get_stride()
+
+        # DATA block: 4-byte header (t16 block_header + t16 elem_info) + data
+        if not 0 <= (self.count * self.stride) <= (SIZE_MAX - 4):
+            raise ValueError(f"Array size {self.count * self.stride} is too large")
 
     def get_size(self) -> int:
         return self.element_type.get_size() * self.count
@@ -47,37 +47,24 @@ class FixedArrayType(FixedFieldType[t.Sequence[T]]):
                 f"FixedArray expects {self.count} elements, got {len(value)}"
             )
         byte_values = [self.element_type.encode_bytes(v) for v in value]
-        return pack_flat_array(byte_values, self.get_alignment())
+        return pack_flat_array(byte_values, self.stride)
 
     def decode_bytes(self, data: bytes) -> t.Sequence[T]:
         if len(data) != self.get_size():
             raise ValueError(f"Expected {self.get_size()} bytes, got {len(data)}")
-        byte_values = unpack_flat_array(
-            data, self.element_type.get_size(), self.get_alignment()
-        )
+        byte_values = unpack_flat_array(data, self.element_type.get_size(), self.stride)
         return [self.element_type.decode_bytes(v) for v in byte_values]
 
     def encode(self, value: t.Sequence[T], store: BlockStore) -> TableEntry:
         encoded = self.encode_bytes(value)
-        data_block = DataBlock.build(
-            encoded,
-            elem_size=self.element_type.get_size(),
-            elem_align=self.get_alignment(),
-        )
+        data_block = DataBlock.build(encoded, stride=self.stride)
         return BlockEntry(data_block)
 
     def _verify_data_block(self, block: DataBlock) -> None:
-        expected_size = self.element_type.get_size()
-        expected_align = self.get_alignment()
-        if block.elem_size != expected_size:
+        if block.stride != self.stride:
             raise ValueError(
-                f"DATA block elem_size {block.elem_size} does not match "
-                f"expected {expected_size}"
-            )
-        if block.elem_align != expected_align:
-            raise ValueError(
-                f"DATA block elem_align {block.elem_align} does not match "
-                f"expected {expected_align}"
+                f"DATA block stride {block.stride} does not match "
+                f"expected {self.stride}"
             )
 
     def decode(self, entry: TableEntry, store: BlockStore) -> t.Sequence[T]:
@@ -157,20 +144,14 @@ class DataArrayType(VarArrayType[T]):
     def encode(self, value: t.Sequence[T], store: BlockStore) -> TableEntry:
         self.check_count(len(value))
         byte_values = [self.element_type.encode_bytes(v) for v in value]
-        block = build_data_array(
-            byte_values,
-            self.element_type.get_size(),
-            self.element_type.get_alignment(),
-            store,
-        )
+        block = build_data_array(byte_values, self.element_type.get_stride(), store)
         return BlockEntry(block)
 
     def to_array(self, block: Block, store: BlockStore) -> t.Sequence[T]:
         return DataArray(
             block,
             store,
-            self.element_type.get_size(),
-            self.element_type.get_alignment(),
+            self.element_type.get_stride(),
             decode_element=self.element_type.decode_bytes,
         )
 

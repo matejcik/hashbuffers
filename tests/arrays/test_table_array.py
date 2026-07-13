@@ -35,7 +35,7 @@ class TestTableArrayBasic:
 class TestTableArrayTypeChecks:
     def test_leaf_to_list_rejects_non_table(self):
         arr = TableArray.__new__(TableArray)
-        block = DataBlock.build(b"data", elem_size=1, elem_align=1)
+        block = DataBlock.build(b"data", stride=1)
         with pytest.raises(ValueError, match="TableBlock"):
             arr.leaf_to_list(block)
 

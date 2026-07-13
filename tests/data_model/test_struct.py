@@ -142,7 +142,7 @@ class TestStructTypeDecode:
 
         st = make_struct_type(StructField(0, "x", U32))
         decoder = st.block_decoder(store)
-        data_block = DataBlock.build(b"hello", elem_size=1, elem_align=1)
+        data_block = DataBlock.build(b"hello", stride=1)
         with pytest.raises(ValueError, match="Expected TABLE"):
             decoder(data_block)
 

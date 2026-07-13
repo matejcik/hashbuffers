@@ -11,7 +11,7 @@ from hashbuffers.store import BlockStore
 
 
 def data_leaf(data: bytes) -> DataBlock:
-    return DataBlock.build(data, elem_size=1, elem_align=1)
+    return DataBlock.build(data, stride=1)
 
 
 def assert_leaf_data(block: Block, expected: bytes) -> None:

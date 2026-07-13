@@ -39,7 +39,7 @@ from hashbuffers.schema import (
     String,
 )
 from hashbuffers.schema_json import dump_schema
-from hashbuffers.store import BlockStore
+from hashbuffers.store import MemoryBlockStore as BlockStore
 from hashbuffers.util import align_up
 
 OUTPUT_DIR = Path(__file__).parent
@@ -51,7 +51,8 @@ OUTPUT_DIR = Path(__file__).parent
 def encode_and_capture(obj: HashBuffer, store: BlockStore) -> bytes:
     """Encode obj, store root block in store, return root digest."""
     root_bytes = obj.encode(store)
-    return store.store_bytes(root_bytes)
+    store.store_bytes(root_bytes)
+    return store.digest(root_bytes)
 
 
 def store_to_hex(store: BlockStore) -> dict[str, str]:
@@ -718,8 +719,8 @@ def gen_negative() -> list[dict[str, t.Any]]:
     # All heap entries are 4-aligned in this format.
     # With 1 entry: heap_start = 6 (not 4-aligned). BLOCK at offset 6 fails the
     # universal 4-alignment check.
-    # DATA sub-block: header(2) + elem_info(2) + one u32(4) = 8 bytes, align=4
-    sub_block = BlockType.DATA.encode(8) + Tagged16(2, 4).encode() + b"\x01\x00\x00\x00"
+    # DATA sub-block: header(2) + elem_info(2) + one u32(4) = 8 bytes, stride=4
+    sub_block = BlockType.DATA.encode(8) + Tagged16(0, 4).encode() + b"\x01\x00\x00\x00"
     heap = sub_block
     block = build_table_bytes([TableEntryRaw(TableEntryType.BLOCK, 6)], heap)
     vectors.append(
@@ -875,9 +876,7 @@ def gen_negative() -> list[dict[str, t.Any]]:
     # 13. wrong_block_type: DATA block where TABLE expected (root struct)
     # Root should be TABLE, but we provide a DATA block.
     # DATA block: block_header(2) + elem_info(2) = 4 bytes minimum
-    data_block = (
-        BlockType.DATA.encode(4) + Tagged16(0, 1).encode()
-    )  # elem_align=1, elem_size=1
+    data_block = BlockType.DATA.encode(4) + Tagged16(0, 1).encode()  # stride=1
     vectors.append(
         negative(
             "wrong_block_type",
@@ -933,7 +932,7 @@ def gen_negative() -> list[dict[str, t.Any]]:
     # 16. fixed_array_block_misaligned: u32[3] BLOCK at non-4-aligned offset.
     # Every heap entry is 4-aligned in this format. heap_start = 6 (not 4-aligned).
     # DATA block: block_header(2) + elem_info(2) + 12 bytes data = 16
-    sub = BlockType.DATA.encode(16) + Tagged16(2, 4).encode() + b"\x00" * 12
+    sub = BlockType.DATA.encode(16) + Tagged16(0, 4).encode() + b"\x00" * 12
     heap = sub
     block = build_table_bytes(
         [TableEntryRaw(TableEntryType.BLOCK, 6)],
@@ -959,8 +958,8 @@ def gen_negative() -> list[dict[str, t.Any]]:
         )
     )
 
-    # 17. data_align_power_reserved: DATA block with align_power = 3 (reserved).
-    # Format permits align_power values 0, 1, 2 (alignments 1, 2, 4). Value 3 is reserved.
+    # 17. data_elem_info_reserved_3: DATA block with non-zero reserved bits (params=3).
+    # All 3 parameter bits of elem_info are reserved and MUST be zero.
     sub = BlockType.DATA.encode(8) + Tagged16(3, 4).encode() + b"\x00" * 4
     heap = sub
     block = build_table_bytes(
@@ -972,8 +971,8 @@ def gen_negative() -> list[dict[str, t.Any]]:
     )
     vectors.append(
         negative(
-            "data_align_power_reserved",
-            "DATA block with align_power=3 (reserved value)",
+            "data_elem_info_reserved_3",
+            "DATA block with non-zero reserved bits in elem_info (params=3)",
             {
                 "version": 1,
                 "root": "Root",
@@ -986,13 +985,12 @@ def gen_negative() -> list[dict[str, t.Any]]:
                 },
             },
             block,
-            "align_power out of range",
+            "Reserved bits in elem_info are set",
         )
     )
 
-    # 18. data_elem_info_reserved_bit: DATA block with elem_info reserved bit set.
-    # elem_info parameters: 2 bits align_power | 1 bit reserved | 13 bits elem_size.
-    # Set the reserved bit (mask 0b100) on a valid align_power.
+    # 18. data_elem_info_reserved_6: DATA block with non-zero reserved bits (params=6).
+    # All 3 parameter bits of elem_info are reserved and MUST be zero.
     sub = BlockType.DATA.encode(8) + Tagged16(0b110, 4).encode() + b"\x00" * 4
     heap = sub
     block = build_table_bytes(
@@ -1004,8 +1002,8 @@ def gen_negative() -> list[dict[str, t.Any]]:
     )
     vectors.append(
         negative(
-            "data_elem_info_reserved_bit",
-            "DATA block elem_info has reserved bit set",
+            "data_elem_info_reserved_6",
+            "DATA block with non-zero reserved bits in elem_info (params=6)",
             {
                 "version": 1,
                 "root": "Root",
@@ -1018,7 +1016,7 @@ def gen_negative() -> list[dict[str, t.Any]]:
                 },
             },
             block,
-            "Reserved bit in elem_info is set",
+            "Reserved bits in elem_info are set",
         )
     )
 
@@ -1235,19 +1233,18 @@ def gen_adversarial_negative() -> list[dict[str, t.Any]]:
         )
     )
 
-    # 3. data_elem_size_zero: a DATA sub-block with elem_size == 0. The stride
-    # is `align_up(elem_size, align)` == 0, so computing the element count
-    # (`(size - 4) / stride`) divides by zero. `elem_size != 0` MUST be checked
-    # first.
+    # 3. data_stride_zero: a DATA sub-block with stride == 0. Computing the
+    # element count (`(size - 4) / stride`) divides by zero. `stride != 0`
+    # MUST be checked first.
     data_sub = BlockType.DATA.encode(8) + Tagged16(0, 0).encode() + b"\x00\x00\x00\x00"
     vectors.append(
         embed_in_table(
             data_sub,
             U8_ARRAY_SCHEMA,
-            "data_elem_size_zero",
-            "DATA block with elem_size=0: stride is 0, so a naive reader divides "
-            "by zero when computing the element count",
-            "DATA elem_size must not be zero",
+            "data_stride_zero",
+            "DATA block with stride=0: a naive reader divides by zero when "
+            "computing the element count",
+            "Stride must not be zero",
         )
     )
 
@@ -1350,9 +1347,9 @@ def gen_adversarial_negative() -> list[dict[str, t.Any]]:
     )
 
     # 9. data_length_off_by_one: DATA payload length is one byte past a whole
-    # number of strides (elem_size=4, align=4, stride=4, payload=5 bytes).
+    # number of strides (stride=4, payload=5 bytes).
     # `(size - 4) % stride` must be zero.
-    data_odd = BlockType.DATA.encode(9) + Tagged16(2, 4).encode() + b"\x00" * 5
+    data_odd = BlockType.DATA.encode(9) + Tagged16(0, 4).encode() + b"\x00" * 5
     vectors.append(
         embed_in_table(
             data_odd,

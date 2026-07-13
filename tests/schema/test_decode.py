@@ -9,6 +9,7 @@ from hashbuffers.codec import (
     TableBlock,
 )
 from hashbuffers.codec.table import TableEntryRaw, TableEntryType
+from hashbuffers.store import BlockNotFound
 
 from .conftest import (
     ArrayStruct,
@@ -21,7 +22,7 @@ from .conftest import (
 class TestDecodeErrors:
     def test_wrong_block_type(self, store):
         """Feed a DATA block where a TABLE is expected."""
-        data_block = DataBlock.build(b"not a table", elem_size=1, elem_align=1).encode()
+        data_block = DataBlock.build(b"not a table", stride=1).encode()
         with pytest.raises(ValueError, match="Expected .* block, got"):
             SimpleStruct.decode(data_block, store)
 
@@ -53,7 +54,7 @@ class TestDecodeErrors:
         table = TableBlock.build(0, vtable, link_bytes)
         encoded = table.encode()
         decoded = Outer.decode(encoded, store)
-        with pytest.raises(KeyError):
+        with pytest.raises(BlockNotFound):
             _ = decoded.name
 
     def test_corrupted_nested_block(self, store):

@@ -242,7 +242,7 @@ def test_get_int_signed_inline():
 
 def test_get_block_with_nested_block():
     """BLOCK entry containing a real sub-block is read back correctly."""
-    inner = DataBlock.build(b"nested payload", elem_size=1, elem_align=1)
+    inner = DataBlock.build(b"nested payload", stride=1)
     inner_bytes = inner.encode()
     heap_start = TableBlock.heap_start(1)
     block = TableBlock.build(
@@ -449,7 +449,7 @@ def test_table_block_block_alignment():
     """BLOCK entry offset must be 4-aligned."""
     # heap_start = 4 + 2*1 = 6, which is not 4-aligned
     heap_start = TableBlock.heap_start(1)
-    inner = DataBlock.build(b"x", elem_size=1, elem_align=1)
+    inner = DataBlock.build(b"x", stride=1)
     inner_bytes = inner.encode()
     block = TableBlock.build(
         0,
@@ -484,7 +484,7 @@ def test_table_block_nested_table_alignment():
 def test_table_block_block_exceeds_parent():
     """Sub-block declared size exceeding remaining space is caught during decode."""
     heap_start = TableBlock.heap_start(1)  # = 6
-    inner = DataBlock.build(b"x", elem_size=1, elem_align=1)
+    inner = DataBlock.build(b"x", stride=1)
     inner_bytes = bytearray(inner.encode())
     # Inflate the inner block's declared size beyond what the parent provides
     inner_bytes[0:2] = BlockType.DATA.encode(5000)
@@ -644,7 +644,7 @@ class TestLinkEntry:
 
 class TestBlockEntry:
     def test_roundtrip(self):
-        inner = DataBlock.build(b"payload", elem_size=1, elem_align=1)
+        inner = DataBlock.build(b"payload", stride=1)
         block = TableBlock.build(
             0,
             [TableEntryRaw(TableEntryType.BLOCK, TableBlock.heap_start(1))],
@@ -655,19 +655,19 @@ class TestBlockEntry:
         assert isinstance(entry.block, DataBlock)
 
     def test_size(self):
-        inner = DataBlock.build(b"x", elem_size=1, elem_align=1)
+        inner = DataBlock.build(b"x", stride=1)
         entry = BlockEntry(inner)
         assert entry.size() == inner.size
 
     def test_to_entry_raw(self):
-        inner = DataBlock.build(b"x", elem_size=1, elem_align=1)
+        inner = DataBlock.build(b"x", stride=1)
         entry = BlockEntry(inner)
         raw = entry.to_entry_raw(6)
         assert raw.type == TableEntryType.BLOCK
         assert raw.offset == 6
 
     def test_encode(self):
-        inner = DataBlock.build(b"x", elem_size=1, elem_align=1)
+        inner = DataBlock.build(b"x", stride=1)
         entry = BlockEntry(inner)
         assert entry.encode() == inner.encode()
 

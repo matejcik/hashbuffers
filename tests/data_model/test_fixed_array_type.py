@@ -62,7 +62,7 @@ class TestFixedArrayTypeDecode:
         """BLOCK entry containing a DataBlock should decode correctly."""
         fa = FixedArrayType(U32, 3)
         data_bytes = fa.encode_bytes([10, 20, 30])
-        block = DataBlock.build(data_bytes, elem_size=4, elem_align=4)
+        block = DataBlock.build(data_bytes, stride=4)
         # Embed the DataBlock in a TABLE
         from hashbuffers.fitting import BlockEntry, Table
 
@@ -103,7 +103,7 @@ class TestFixedArrayTypeDecode:
         """LINK entry pointing to a stored DataBlock should decode correctly."""
         fa = FixedArrayType(U32, 3)
         data_bytes = fa.encode_bytes([10, 20, 30])
-        block = DataBlock.build(data_bytes, elem_size=4, elem_align=4)
+        block = DataBlock.build(data_bytes, stride=4)
         digest = store.store(block)
         link_bytes = Link(digest, 3).encode()
         heap_start = TableBlock.heap_start(1)
@@ -119,7 +119,7 @@ class TestFixedArrayTypeDecode:
         """LINK with limit != count should raise."""
         fa = FixedArrayType(U32, 3)
         data_bytes = fa.encode_bytes([10, 20, 30])
-        block = DataBlock.build(data_bytes, elem_size=4, elem_align=4)
+        block = DataBlock.build(data_bytes, stride=4)
         digest = store.store(block)
         link_bytes = Link(digest, 99).encode()  # wrong limit
         heap_start = TableBlock.heap_start(1)

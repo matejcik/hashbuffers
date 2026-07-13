@@ -161,9 +161,9 @@
         }
       }
     },
-    "root_digest": "be8626c807c5fa5bc61bdd3d554c587fa7f1da11eaa06291a1ac71cc8c8bd084",
+    "root_digest": "9841fc609aeceeaec711e52fe01388216fba3cbb354aebb6c5110646d147f8b8",
     "store": {
-      "be8626c807c5fa5bc61bdd3d554c587fa7f1da11eaa06291a1ac71cc8c8bd084": "0e00010006800840044001000000"
+      "9841fc609aeceeaec711e52fe01388216fba3cbb354aebb6c5110646d147f8b8": "0e00010006800840040001000000"
     },
     "error": "BLOCK entry is not 4-byte aligned"
   },
@@ -425,15 +425,15 @@
         }
       }
     },
-    "root_digest": "515854c8e4447e10c852133ec7c36bee54dca72faa6051f93b60cb73c24eb070",
+    "root_digest": "61f06e9834dc1d41ccd5fa0d81e37461c06e63770d8d414907118fe119f64e21",
     "store": {
-      "515854c8e4447e10c852133ec7c36bee54dca72faa6051f93b60cb73c24eb070": "16000100068010400440000000000000000000000000"
+      "61f06e9834dc1d41ccd5fa0d81e37461c06e63770d8d414907118fe119f64e21": "16000100068010400400000000000000000000000000"
     },
     "error": "BLOCK entry is not 4-byte aligned"
   },
   {
-    "name": "data_align_power_reserved",
-    "description": "DATA block with align_power=3 (reserved value)",
+    "name": "data_elem_info_reserved_3",
+    "description": "DATA block with non-zero reserved bits in elem_info (params=3)",
     "schema": {
       "version": 1,
       "root": "Root",
@@ -453,11 +453,11 @@
     "store": {
       "5b377915906169acda4b277baded00c6fd98f6971b3b3ec704cb453bd2250161": "10000200088000000840046000000000"
     },
-    "error": "align_power out of range"
+    "error": "Reserved bits in elem_info are set"
   },
   {
-    "name": "data_elem_info_reserved_bit",
-    "description": "DATA block elem_info has reserved bit set",
+    "name": "data_elem_info_reserved_6",
+    "description": "DATA block with non-zero reserved bits in elem_info (params=6)",
     "schema": {
       "version": 1,
       "root": "Root",
@@ -477,7 +477,7 @@
     "store": {
       "ea3de5df6b20064515af309953942d60779f044fcf250c4b82232b36dd0eec89": "1000020008800000084004c000000000"
     },
-    "error": "Reserved bit in elem_info is set"
+    "error": "Reserved bits in elem_info are set"
   },
   {
     "name": "zero_offset",
@@ -682,8 +682,8 @@
     "error": "Zero/invalid offset: BLOCK entry points at the block header"
   },
   {
-    "name": "data_elem_size_zero",
-    "description": "DATA block with elem_size=0: stride is 0, so a naive reader divides by zero when computing the element count",
+    "name": "data_stride_zero",
+    "description": "DATA block with stride=0: a naive reader divides by zero when computing the element count",
     "schema": {
       "version": 1,
       "root": "Root",
@@ -703,7 +703,7 @@
     "store": {
       "35f1996aaf08f0fc84ff25fbc9f3e12695b7425595a2ae2381ec6de65f97e090": "10000100088000000840000000000000"
     },
-    "error": "DATA elem_size must not be zero"
+    "error": "Stride must not be zero"
   },
   {
     "name": "table_last_entry_overrun_by_one",
@@ -843,9 +843,9 @@
         }
       }
     },
-    "root_digest": "c8c47bebec7b0e027825e82cca097eb9d748555588cb63b6e0cdce90187dd9b7",
+    "root_digest": "3e120fd12de545175430a9ec31223d549f2495811ad0e367e00ea2ccf769c3f1",
     "store": {
-      "c8c47bebec7b0e027825e82cca097eb9d748555588cb63b6e0cdce90187dd9b7": "1100010008800000094004400000000000"
+      "3e120fd12de545175430a9ec31223d549f2495811ad0e367e00ea2ccf769c3f1": "1100010008800000094004000000000000"
     },
     "error": "DATA payload length is not a multiple of stride (off by 1)"
   },

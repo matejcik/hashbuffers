@@ -350,8 +350,7 @@ def _inspect_data(data: bytes, result: InspectionResult) -> dict[str, t.Any]:
         details["raw"] = _hex(data)
         raise ValueError(f"Could not parse DATA structure: {e}") from e
 
-    details["elem_size"] = block.elem_size
-    details["elem_align"] = block.elem_align
+    details["stride"] = block.stride
     details["elem_count"] = block.element_count()
     details["data"] = _hex(block.data)
 

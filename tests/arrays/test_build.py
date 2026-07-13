@@ -37,17 +37,16 @@ class TestBuildBytestringTree:
 
 class TestBuildDataArray:
     def test_empty(self, store):
-        block = build_data_array([], 4, 4, store)
-        arr = DataArray(block, store, 4, 4)
+        block = build_data_array([], 4, store)
+        arr = DataArray(block, store, 4)
         assert len(arr) == 0
 
     def test_small(self, store):
         values = [i.to_bytes(4, "little") for i in range(10)]
-        block = build_data_array(values, 4, 4, store)
+        block = build_data_array(values, 4, store)
         arr = DataArray(
             block,
             store,
-            4,
             4,
             decode_element=lambda b: int.from_bytes(b, "little"),
         )
@@ -57,11 +56,10 @@ class TestBuildDataArray:
 
     def test_large_creates_link_tree(self, store):
         values = [i.to_bytes(4, "little") for i in range(2000)]
-        block = build_data_array(values, 4, 4, store)
+        block = build_data_array(values, 4, store)
         arr = DataArray(
             block,
             store,
-            4,
             4,
             decode_element=lambda b: int.from_bytes(b, "little"),
         )
@@ -72,11 +70,11 @@ class TestBuildDataArray:
     def test_elem_too_large_raises(self, store):
         """Element whose padded size exceeds block capacity."""
         # SIZE_MAX = 8191, start_offset = max(align, 4).
-        # With align=2, start_offset=4, available = 8187.
-        # Element of size 8188 with align=2 → padded=8188 > 8187 → max_elems=0
+        # With 4 byte header, available = 8187.
+        # Element of size 8188 > 8187 → max_elems=0
         big_elem = b"\x00" * 8188
         with pytest.raises(ValueError, match="too large"):
-            build_data_array([big_elem], 8188, 2, store)
+            build_data_array([big_elem], 8188, store)
 
 
 class TestBuildBytestringArray:
@@ -140,7 +138,7 @@ class TestBuildTableArray:
     def test_overflow_seals_and_retries(self, store):
         """Elements that don't fit in a single TABLE block should be split."""
         # Create elements large enough that only a few fit per block
-        big_data = DataBlock.build(b"\x00" * 2000, elem_size=4, elem_align=4)
+        big_data = DataBlock.build(b"\x00" * 2000, stride=4)
         entries = [BlockEntry(big_data) for _ in range(10)]
         block = build_table_array(entries, store)
         arr = TableArray(block, store)

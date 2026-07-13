@@ -7,7 +7,7 @@ from hashbuffers.codec import SIZE_MAX, DataBlock, LinksBlock
 
 
 def make_leaf_block(data: bytes = b"x") -> DataBlock:
-    return DataBlock.build(data, elem_size=1, elem_align=1)
+    return DataBlock.build(data, stride=1)
 
 
 class TestLinktreeReduce:
