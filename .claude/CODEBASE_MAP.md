@@ -8,10 +8,10 @@ Hashbuffers is a content-addressed wire format that splits data into ≤8 KiB bl
 
 **Layer stack** (bottom to top):
 
-1. **codec.py** — Raw block types: `TableBlock`, `DataBlock`, `SlotsBlock`, `LinksBlock`, plus `Tagged16`, `VTableEntry`, `Link`, `Reader`, `Writer`
+1. **codec/** — Raw block types: `TableBlock`, `DataBlock`, `LinksBlock`, plus `Tagged16`, `TableEntry`, `Link`, `Reader`, `Writer`
 2. **util.py** — `padded_element_size`, `pack_flat_array`, `unpack_flat_array`, `bit_length`
 3. **store.py** — `BlockStore`: content-addressed storage with SHA256
-4. **fitting.py** — Packing fields into TABLE blocks: `Table`, `InlineIntEntry`, `DirectEntry`, `BlockEntry`, `LinkEntry`, `NullEntry`
+4. **fitting.py** — Packing fields into TABLE blocks: `Table`, `SpanEntry`, `BlockEntry`, `LinkEntry`, `NullEntry`
 5. **arrays.py** — Array representations + link trees: `LinkTree`, `DataArray`, `BytestringArray`, `TableArray`, `BytestringTree`, plus builders `build_data_array`, `build_bytestring_array`, `build_table_array`, `build_bytestring_tree`, `linktree_reduce`
 6. **data_model/** — Typed field encode/decode layer
 7. **schema.py** — DSL: `HashBuffer` base class, `Field` descriptor, `Array()`, `Bool`, `String`, `Bytes`, `EnumType`
@@ -20,17 +20,17 @@ Hashbuffers is a content-addressed wire format that splits data into ≤8 KiB bl
 
 ## Source Files
 
-### `src/hashbuffers/codec.py`
-Core binary format. Block types as an enum (`TABLE=0, DATA=1, SLOTS=2, LINKS=3`). Each block has `encode()`, `decode()`, `validate()`. Key constants: `SIZE_MAX = 0x1FFF` (8191).
+### `src/hashbuffers/codec/`
+Core binary format. Block types: `TABLE=0, DATA=1, LINKS=3` (`0b10` reserved, was SLOTS). Each block has `encode()`, `decode()`, `validate()`. Key constants: `SIZE_MAX = 0x1FFF` (8191).
 
-- `TableBlock` — vtable (list of `VTableEntry`) + heap bytes. VTable entry types: `NULL`, `INLINE`, `DIRECT4`, `DIRECT8`, `BLOCK`, `LINK` (`0b110` and `0b111` reserved). Has a `depth` field (the 3 `entry_count` flag bits, max `DEPTH_MAX=7` → 8 levels) bounding embedded sub-table nesting; enforced by a strict-decrease check (`child.depth < parent.depth`) on embedded `BLOCK` sub-tables, peeked from the sub-block header before recursing
-- `DataBlock` — self-describing flat array: has `elem_size` and `elem_align` fields in an `elem_info` t16 header. Used for primitive arrays and bytestrings
-- `SlotsBlock` — variable-length entries (offsets array + heap), used for bytestring arrays
-- `LinksBlock` — array of `Link` (digest + cumulative limit), used for link trees. Has `depth` field (3 bits, max `DEPTH_MAX=4`) bounding tree traversal depth, plus 13 reserved bits. Minimum 2 links.
+- `TableBlock` — vtable + optional sentinel + heap. Entry types: `NULL`, `INLINE`, `SPAN2`, `SPAN4`, `BLOCK`, `LINK`, `SPAN1` (`0b111` reserved). Every offset-bearing entry stores the end of the previous one; the reader align-ups by the type's alignment (1/2/4). `INLINE` is not an offset. A NULL sentinel (offset = block size) is present only when the last logical entry is a SPAN. Empty table is 4 bytes. `depth` field (max 7) bounds embedded sub-table nesting.
+- `DataBlock` — self-describing flat array: `elem_info` t16 with stride. Used for primitive arrays and bytestrings
+- `LinksBlock` — array of `Link` (digest + cumulative limit). Depth field max 4. Minimum 2 links.
 - `Link` — 36 bytes: 32-byte digest + u32 limit
+- `SpanEntry` — packed heap span; alignment 1/2/4 from the type tag; length is distance to the next offset (or sentinel)
 
 ### `src/hashbuffers/fitting.py`
-Table packing algorithm. `fits()` checks sequential 4-aligned heap layout; `Table.fit()` outlinks largest blocks when full; `Table.build()` packs entries in table order. Entry types: `InlineIntEntry` (≤13-bit values), `DirectFixedEntry` (4 or 8 bytes on heap), `BlockEntry` (embedded sub-block), `LinkEntry` (36-byte link), `NullEntry`.
+Table packing. `Table.block_size()` walks the sequential cursor (align-up by entry alignment); `Table.fit()` outlinks largest blocks/spans when full; `Table.build()` writes unaligned previous-end offsets. Entry types include `SpanEntry`.
 
 ### `src/hashbuffers/arrays.py`
 **Read side**: `LinkTree` navigates LINKS blocks via binary search. `DataArray`, `BytestringArray`, `TableArray` extend `TreeArray` (implements `Sequence[T]`). `BytestringTree` handles single large bytestrings split across blocks.
@@ -39,8 +39,8 @@ Table packing algorithm. `fits()` checks sequential 4-aligned heap layout; `Tabl
 
 ### `src/hashbuffers/data_model/`
 - **abc.py** — `FieldType[T]` (encode/decode), `FixedFieldType[T]` (+ get_size/get_alignment/encode_bytes/decode_bytes), `BlockDecoderType[T]` (+ block_decoder)
-- **primitive.py** — `PrimitiveInt`, `PrimitiveFloat`. Singletons: `U8`, `U16`, `U32`, `U64`, `I8`, `I16`, `I32`, `I64`, `F32`, `F64`
-- **array.py** — `FixedArrayType` (known count, stored as DATA block), `DataArrayType` (variable count of fixed-size elements), `BytestringArrayType` (variable-length byte entries), `BlockArrayType` (array of structs)
+- **primitive.py** — `PrimitiveInt`, `PrimitiveFloat`. Singletons: `U8`, `U16`, `U32`, `U64`, `I8`, `I16`, `I32`, `I64`, `F32`, `F64`. Integers are `INLINE` if they fit in 13 bits, otherwise a declared-size span. Floats are `SPAN4`.
+- **array.py** — `FixedArrayType` (known count, packed as a span when it fits), `DataArrayType` (variable count of fixed-size elements, same), `BytestringArrayType` (variable-length byte entries), `BlockArrayType` (array of structs)
 - **struct.py** — `StructType`, `StructField`, `LazyStructMapping`
 - **adapter.py** — `AdapterCodec[Outer, Inner]` for type transformations
 
@@ -60,7 +60,10 @@ Block inspector: `inspect_block()`, `inspect_and_format()`. Fault-tolerant decod
 CLI entry point (`hashbuffers` script). Decodes hex/base64 args or stdin, calls `inspect_and_format()`. Flags: `--json`, `--max-depth`.
 
 ### `src/hashbuffers/trezorproto.py`
-Converts trezorlib `protobuf.MessageType` ↔ hashbuffers. Maps protobuf field tags to vtable indices (tag-1). Type mapping: uint32→U32, sint32→I32, enum→EnumType(U16), message→recursive.
+Converts trezorlib `protobuf.MessageType` ↔ hashbuffers. Maps protobuf field tags to vtable indices (tag-1). Type mapping: uint32→U32, sint32→I32, enum→EnumType(U16), message→recursive. `message_from_json(type_name, payload)` rebuilds a MessageType from a `tests/protobuf_corpus` JSON record.
+
+### `scripts/corpus_stats.py`
+Standalone stats runner: encodes a Trezor protobuf corpus with protobuf and hashbuffers, reports size loss (totals, per-type, min/median/p90/max), and BLE-packet crossings (payload > 210 B in one encoding but not the other). Walks the new `codec.entry` tables for per-entry-type byte costs. Also totals heap bytes of scalar integers that fit in 13 bits but are stored as DATA1 (payload plus padding before the next item): the space enabling INLINE would save. Saves a tagged JSON snapshot under `stats/<tag>.json` for comparison across hashbuffers revisions (`--compare OLD NEW`).
 
 ## Test Organization
 
@@ -70,7 +73,7 @@ Converts trezorlib `protobuf.MessageType` ↔ hashbuffers. Maps protobuf field t
 | `tests/test_block_base.py` | `Block` base class, header encode/decode |
 | `tests/test_table_block.py` | `TableBlock` encode/decode/validate, vtable access, heap reads |
 | `tests/test_data_block.py` | `DataBlock` encode/decode, array packing |
-| `tests/test_slots_block.py` | `SlotsBlock` encode/decode/validate |
+| `tests/test_slots_block.py` | SPAN tables (old SLOTS equivalent) + SPAN+LINK mix |
 | `tests/test_links_block.py` | `LinksBlock` encode/decode/validate |
 | `tests/test_primitives.py` | `Tagged16`, `VTableEntry`, `Link` encode/decode |
 | `tests/test_util.py` | `padded_element_size`, `pack_flat_array`, `unpack_flat_array`, `bit_length` |
@@ -148,18 +151,24 @@ Vector names: `table_link_dag_bomb` (20 TABLEs, each with 24 LINK entries to the
 
 ## TABLE Heap Layout Rule
 
-`TABLE` blocks require strict heap layout: pointer-type entries (`DIRECT4`, `DIRECT8`, `BLOCK`, `LINK`) must appear left-to-right in entry order, gap-free except mandatory 4-byte alignment padding, with the first entry at `align_up(heap_start, 4)` and the last entry's `offset + size` equal to block size. Enforced by `TableBlock._validate_heap_layout()`. `NULL`/`INLINE` entries don't occupy heap space and are skipped during the walk.
+`TABLE` vtable ends with a sentinel (offset = block size) only when the last
+logical entry is a SPAN. Every offset-bearing entry (`NULL`, `SPAN1`/`SPAN2`/`SPAN4`,
+`BLOCK`, `LINK`) stores the **end of the previous entry** (the running cursor).
+`INLINE` is skipped in the chain. The reader align-ups that stored offset to the type's alignment (1, 2, or 4;
+`NULL` is 1 and never forces an align-up). Span length is the distance to the next
+offset (or the sentinel / block size) and must be a multiple of the alignment.
+A table of only SPAN1s is the old SLOTS block; a `LINK` can sit between spans.
 
 ## Key Concepts Quick Reference
 
-- **Inline**: value ≤ 13 bits stored directly in vtable entry (no heap space)
-- **Direct4/Direct8**: 4 or 8 byte value on heap, alignment 4 (max format alignment)
-- **Block entry**: sub-block embedded on heap (any block type)
+- **Span1/2/4**: packed heap bytes with alignment 1/2/4; large integers/floats are 1-element spans
+- **Inline**: 13-bit integer stored in the vtable entry (not an offset)
+- **Null**: empty field; offset participates in the chain; alignment 1 (never forces align-up)
+- **Block entry**: sub-block embedded on heap
 - **Link entry**: 36-byte hash reference to an external block
+- **Sentinel**: extra vtable NULL whose offset equals block size; required only when the last entry is a SPAN
 - **Outlink**: converting an embedded block to a link when it doesn't fit
-- **Link tree**: recursive `LinksBlock` structure for arrays > 8 KiB. Limits are cumulative. Max depth 4 (5 levels of LINKS blocks), enforced by depth countdown field.
-- **TABLE nesting depth**: embedded (`BLOCK`) sub-tables are bounded by a 3-bit `depth` countdown in `entry_count` (max 7 → 8 levels). `fitting.Table.fit()` outlinks any embedded depth-7 child (always ≥ 60 B, so a legal link target); `Table.build()` computes `depth = 1 + max(child depths)`. Deeper logical nesting is broken across blocks by `LINK`s, each resetting the budget.
-- **FixedArray**: known count of fixed-size elements in a single DATA block
-- **DataArray**: variable count of fixed-size elements, possibly in a link tree
-- **BytestringArray**: variable-length entries via SLOTS blocks, possibly in a link tree
+- **Link tree**: recursive `LinksBlock` for arrays > 8 KiB. Max depth 4.
+- **TABLE nesting depth**: embedded sub-tables bounded by 3-bit `depth` (max 7)
+- **BytestringArray**: TABLE of SPAN entries, with LINK/BLOCK mixed in for oversized strings
 - **TableArray**: array of structs via TABLE blocks, possibly in a link tree

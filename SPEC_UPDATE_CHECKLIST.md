@@ -13,11 +13,11 @@ When `wire-format.md` is modified, use this checklist to propagate changes throu
 Changes to block encoding, headers, tagged values, links, or validation rules.
 
 - [ ] `Tagged16` — tag bit layout, parameter/number field sizes
-- [ ] `BlockType` enum — block type codes (TABLE, DATA, SLOTS, LINKS)
-- [ ] `VTableEntryType` enum — entry type codes (NULL, INLINE, DIRECT, BLOCK, LINK)
+- [ ] `BlockType` enum — block type codes (TABLE, DATA, LINKS; 0b10 reserved)
+- [ ] `VTableEntryType` enum — entry type codes (NULL, INLINE, SPAN2, SPAN4, BLOCK, LINK, SPAN1)
 - [ ] `VTableEntry` — vtable entry encoding/decoding
 - [ ] `Link` — digest size, limit field size (currently 36 bytes: 32 + 4)
-- [ ] `TableBlock` / `DataBlock` / `SlotsBlock` / `LinksBlock` — block structure, validation
+- [ ] `TableBlock` / `DataBlock` / `LinksBlock` — block structure, validation
 - [ ] `Block.validate()` methods — alignment, size, and structural constraints
 - [ ] `Reader` / `Writer` — low-level read/write primitives
 
@@ -28,8 +28,7 @@ Also check: `src/hashbuffers/util.py` — padding and alignment helpers.
 Changes to how values are placed in blocks, or how arrays/link trees work.
 
 ### Fitting (`src/hashbuffers/fitting.py`)
-- [ ] `InlineIntEntry` — inline value range (currently 13-bit)
-- [ ] `DirectEntry` — heap placement and alignment
+- [ ] `SpanEntry` — alignment 1/2/4, length from next offset
 - [ ] `BlockEntry` / `LinkEntry` — sub-block and link placement
 - [ ] `Table.fit_table()` — packing algorithm, max block size (currently 8 KiB)
 - [ ] Alignment scoring and entry ordering
@@ -71,7 +70,7 @@ Map spec changes to test files:
 
 | Spec area | Test files |
 |---|---|
-| Block encoding/structure | `tests/test_block_base.py`, `tests/test_table_block.py`, `tests/test_data_block.py`, `tests/test_slots_block.py`, `tests/test_links_block.py` |
+| Block encoding/structure | `tests/test_block_base.py`, `tests/test_table_block.py`, `tests/test_data_block.py`, `tests/test_links_block.py` |
 | Primitives | `tests/test_primitives.py`, `tests/data_model/test_primitive.py` |
 | Alignment / padding | `tests/test_util.py`, `tests/test_fitting.py` |
 | Table fitting | `tests/test_fitting.py` |

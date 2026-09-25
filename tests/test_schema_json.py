@@ -5,12 +5,7 @@ from enum import IntEnum
 
 import pytest
 
-from hashbuffers.data_model.array import (
-    BlockArrayType,
-    BytestringArrayType,
-    DataArrayType,
-    FixedArrayType,
-)
+from hashbuffers.data_model.array import DataArrayType, TableArrayType
 from hashbuffers.data_model.primitive import U8, U16, U32
 from hashbuffers.data_model.struct import StructType
 from hashbuffers.schema import (
@@ -31,7 +26,6 @@ from hashbuffers.schema_json import (
     load_schema,
     load_schema_json,
 )
-from hashbuffers.store import BlockStore
 
 # ---- Test schemas ----
 
@@ -81,6 +75,10 @@ class WithBool(HashBuffer):
     count: int | None = Field(1, U16)
 
 
+class WithOptional(HashBuffer):
+    name: str | None = Field(0, String, required=False)
+
+
 class NestedArrays(HashBuffer):
     matrix: t.Sequence[t.Any] | None = Field(0, Array(Array(U32), count=4))
 
@@ -93,19 +91,23 @@ class TestParseTypeString:
         assert _parse_type_string("u32") == ("u32", [])
 
     def test_variable_array(self):
-        assert _parse_type_string("u32[]") == ("u32", [None])
+        assert _parse_type_string("u32<..>") == ("u32", [None])
 
     def test_fixed_array(self):
-        assert _parse_type_string("u32[3]") == ("u32", [3])
+        assert _parse_type_string("u32<3>") == ("u32", [3])
 
     def test_nested_array(self):
-        assert _parse_type_string("u32[][4]") == ("u32", [None, 4])
+        assert _parse_type_string("u32<..><4>") == ("u32", [None, 4])
 
     def test_struct_array(self):
-        assert _parse_type_string("Inner[]") == ("Inner", [None])
+        assert _parse_type_string("Inner<..>") == ("Inner", [None])
 
     def test_deep_nesting(self):
-        assert _parse_type_string("u8[][3][2]") == ("u8", [None, 3, 2])
+        assert _parse_type_string("u8<..><3><2>") == ("u8", [None, 3, 2])
+
+    def test_max_bound_rejected(self):
+        with pytest.raises(ValueError, match="Max-bound"):
+            _parse_type_string("u32<..4>")
 
 
 # ---- Dumper tests ----
@@ -135,11 +137,11 @@ class TestDumpSchema:
     def test_arrays(self):
         schema = dump_schema(WithArrays)
         fields = {f["name"]: f for f in schema["structs"]["WithArrays"]["fields"]}
-        assert fields["ids"]["type"] == "u32[]"
-        assert fields["vec3"]["type"] == "u32[3]"
-        assert fields["items"]["type"] == "Inner[]"
-        assert fields["names"]["type"] == "str[]"
-        assert fields["blobs"]["type"] == "bytes[]"
+        assert fields["ids"]["type"] == "u32<..>"
+        assert fields["vec3"]["type"] == "u32<3>"
+        assert fields["items"]["type"] == "Inner<..>"
+        assert fields["names"]["type"] == "str<..>"
+        assert fields["blobs"]["type"] == "bytes<..>"
 
     def test_enum(self):
         schema = dump_schema(WithEnum)
@@ -161,8 +163,14 @@ class TestDumpSchema:
     def test_required(self):
         schema = dump_schema(WithRequired)
         fields = {f["name"]: f for f in schema["structs"]["WithRequired"]["fields"]}
-        assert fields["name"].get("required") is True
-        assert fields["value"].get("required") is True
+        # required is the default, so it is not emitted
+        assert "required" not in fields["name"]
+        assert "required" not in fields["value"]
+
+    def test_optional(self):
+        schema = dump_schema(WithOptional)
+        fields = {f["name"]: f for f in schema["structs"]["WithOptional"]["fields"]}
+        assert fields["name"].get("required") is False
 
     def test_bool(self):
         schema = dump_schema(WithBool)
@@ -173,7 +181,17 @@ class TestDumpSchema:
     def test_nested_arrays(self):
         schema = dump_schema(NestedArrays)
         fields = {f["name"]: f for f in schema["structs"]["NestedArrays"]["fields"]}
-        assert fields["matrix"]["type"] == "u32[][4]"
+        assert fields["matrix"]["type"] == "u32<..><4>"
+
+    def test_struct_id(self):
+        class WithId(HashBuffer):
+            STRUCT_ID = 0x1234
+            value: int = Field(0, U8, required=True)
+
+        schema = dump_schema(WithId)
+        assert schema["structs"]["WithId"]["struct_id"] == 0x1234
+        loaded = load_schema(schema)
+        assert loaded.structs["WithId"].type.struct_id == 0x1234
 
     def test_json_roundtrip(self):
         json_str = dump_schema_json(Outer, indent=2)
@@ -263,10 +281,10 @@ class TestLoadSchema:
             "structs": {
                 "Root": {
                     "fields": [
-                        {"index": 0, "name": "ids", "type": "u32[]"},
-                        {"index": 1, "name": "vec", "type": "u32[3]"},
-                        {"index": 2, "name": "names", "type": "str[]"},
-                        {"index": 3, "name": "blobs", "type": "bytes[]"},
+                        {"index": 0, "name": "ids", "type": "u32<..>"},
+                        {"index": 1, "name": "vec", "type": "u32<3>"},
+                        {"index": 2, "name": "names", "type": "str<..>"},
+                        {"index": 3, "name": "blobs", "type": "bytes<..>"},
                     ]
                 }
             },
@@ -275,9 +293,11 @@ class TestLoadSchema:
         st = loaded.structs["Root"]
         fields = {f.name: f for f in st.type.fields}
         assert isinstance(fields["ids"].type, DataArrayType)
-        assert isinstance(fields["vec"].type, FixedArrayType)
-        assert isinstance(fields["names"].type, BytestringArrayType)
-        assert isinstance(fields["blobs"].type, BytestringArrayType)
+        assert fields["ids"].type.count is None
+        assert isinstance(fields["vec"].type, DataArrayType)
+        assert fields["vec"].type.count == 3
+        assert isinstance(fields["names"].type, TableArrayType)
+        assert isinstance(fields["blobs"].type, TableArrayType)
 
     def test_block_array(self):
         data = {
@@ -287,7 +307,7 @@ class TestLoadSchema:
                 "Item": {"fields": [{"index": 0, "name": "id", "type": "u16"}]},
                 "Root": {
                     "fields": [
-                        {"index": 0, "name": "items", "type": "Item[]"},
+                        {"index": 0, "name": "items", "type": "Item<..>"},
                     ]
                 },
             },
@@ -295,7 +315,7 @@ class TestLoadSchema:
         loaded = load_schema(data)
         st = loaded.structs["Root"]
         fields = {f.name: f for f in st.type.fields}
-        assert isinstance(fields["items"].type, BlockArrayType)
+        assert isinstance(fields["items"].type, TableArrayType)
 
     def test_max_size_single_level(self):
         data = {
@@ -307,7 +327,7 @@ class TestLoadSchema:
                         {
                             "index": 0,
                             "name": "items",
-                            "type": "u32[]",
+                            "type": "u32<..>",
                             "max_size": 128,
                         },
                     ]
@@ -328,7 +348,7 @@ class TestLoadSchema:
                         {
                             "index": 0,
                             "name": "matrix",
-                            "type": "u32[][]",
+                            "type": "u32<..><..>",
                             "max_size": 10,
                         },
                     ]
@@ -403,29 +423,29 @@ class TestLoadSchema:
 class TestRoundTrip:
     """Dump a HashBuffer class to JSON, load it, and verify wire compatibility."""
 
-    def test_simple_struct(self, store: BlockStore):
+    def test_simple_struct(self):
         schema = dump_schema(Inner)
         loaded = load_schema(schema)
 
         original = Inner(value=42)
-        wire = original.encode(store)
+        wire, outlinks = original.encode()
 
-        decoded = loaded.decode_root(wire, store)
+        decoded = loaded.decode_root(wire, outlinks)
         assert decoded["value"] == 42
 
-    def test_nested_struct(self, store: BlockStore):
+    def test_nested_struct(self):
         schema = dump_schema(Outer)
         loaded = load_schema(schema)
 
         original = Outer(name="hello", inner=Inner(value=7), data=b"\x01\x02")
-        wire = original.encode(store)
+        wire, outlinks = original.encode()
 
-        decoded = loaded.decode_root(wire, store)
+        decoded = loaded.decode_root(wire, outlinks)
         assert decoded["name"] == "hello"
         assert decoded["inner"]["value"] == 7
         assert decoded["data"] == b"\x01\x02"
 
-    def test_arrays(self, store: BlockStore):
+    def test_arrays(self):
         schema = dump_schema(WithArrays)
         loaded = load_schema(schema)
 
@@ -436,9 +456,9 @@ class TestRoundTrip:
             names=["foo", "bar"],
             blobs=[b"\x00", b"\xff"],
         )
-        wire = original.encode(store)
+        wire, outlinks = original.encode()
 
-        decoded = loaded.decode_root(wire, store)
+        decoded = loaded.decode_root(wire, outlinks)
         assert list(decoded["ids"]) == [1, 2, 3]
         assert list(decoded["vec3"]) == [10, 20, 30]
         assert decoded["items"][0]["value"] == 1
@@ -446,48 +466,48 @@ class TestRoundTrip:
         assert list(decoded["names"]) == ["foo", "bar"]
         assert list(decoded["blobs"]) == [b"\x00", b"\xff"]
 
-    def test_enum(self, store: BlockStore):
+    def test_enum(self):
         schema = dump_schema(WithEnum)
         loaded = load_schema(schema)
 
         original = WithEnum(color=Color.GREEN, priority=Priority.HIGH)
-        wire = original.encode(store)
+        wire, outlinks = original.encode()
 
-        decoded = loaded.decode_root(wire, store)
+        decoded = loaded.decode_root(wire, outlinks)
         assert decoded["color"] == "GREEN"
         assert decoded["priority"] == "HIGH"
 
-    def test_bool(self, store: BlockStore):
+    def test_bool(self):
         schema = dump_schema(WithBool)
         loaded = load_schema(schema)
 
         original = WithBool(flag=True, count=42)
-        wire = original.encode(store)
+        wire, outlinks = original.encode()
 
-        decoded = loaded.decode_root(wire, store)
+        decoded = loaded.decode_root(wire, outlinks)
         assert decoded["flag"] is True
         assert decoded["count"] == 42
 
-    def test_required_fields(self, store: BlockStore):
+    def test_required_fields(self):
         schema = dump_schema(WithRequired)
         loaded = load_schema(schema)
 
         original = WithRequired(name=b"test", value=99)
-        wire = original.encode(store)
+        wire, outlinks = original.encode()
 
-        decoded = loaded.decode_root(wire, store)
+        decoded = loaded.decode_root(wire, outlinks)
         assert decoded["name"] == b"test"
         assert decoded["value"] == 99
 
-    def test_full_json_roundtrip(self, store: BlockStore):
+    def test_full_json_roundtrip(self):
         """Dump to JSON string, load back, verify wire compat."""
         json_str = dump_schema_json(Outer, indent=2)
         loaded = load_schema_json(json_str)
 
         original = Outer(name="world", inner=Inner(value=255), data=b"abcd")
-        wire = original.encode(store)
+        wire, outlinks = original.encode()
 
-        decoded = loaded.decode_root(wire, store)
+        decoded = loaded.decode_root(wire, outlinks)
         assert decoded["name"] == "world"
         assert decoded["inner"]["value"] == 255
         assert decoded["data"] == b"abcd"

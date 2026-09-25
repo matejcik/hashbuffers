@@ -1,6 +1,22 @@
-"""Array representation: building and traversing DATA/SLOTS/TABLE arrays and link trees.
+"""Array representation over the block codec.
 
-Maps to spec sections "Fitting → Array Representation" and "Arbitrary size arrays → Link trees".
+Link trees and flat DATA/TABLE arrays. Every block is a 4-byte header
+(`[t16 entry][t16 field]`) prepended to a headerless `Array` content:
+
+- `entry.value` is the content size (block size minus the 4-byte header)
+- `field` is the type-specific value: `stride` (DATA), `struct_id` (TABLE),
+  `descent_depth` (LINKS)
+
+Because a block header carries no element count, `element_count` is derived from
+the content: `links[-1].limit` for a `LINKS` array, `len(content)` otherwise.
+Because a table's nesting depth is not on the wire, `TableArray` depth is the
+*height* of the embedded-table nesting when building and a *countdown budget*
+when decoding; both satisfy `member.depth < table.depth`.
+
+Outlinking an array replaces the member with a single-link `LINKS` array (a
+pointer). That array is a valid link tree: traversal follows the one child.
+`linktree_reduce` itself never builds a one-link node; a single leaf is
+returned directly.
 """
 
 from __future__ import annotations
@@ -8,32 +24,24 @@ from __future__ import annotations
 import bisect
 import itertools
 import typing as t
-from abc import ABC, abstractmethod
+from abc import ABC
 from dataclasses import dataclass
 
-from .codec import (
-    DEPTH_MAX,
-    SIZE_MAX,
-    Block,
-    DataBlock,
-    Link,
-    LinksBlock,
-    SlotsBlock,
-    TableBlock,
-)
-from .codec.table import LinkEntry, TableEntry
-from .fitting import BlockEntry, Table, outlink
-from .store import BlockStore
-from .util import align_up, unpack_flat_array
+import typing_extensions as tx
+
+from . import codec as ec
+from .codec import SIZE_MAX, Block, Link, leaf_type_of
+from .util import align_up, chunk_even_sized, pack_flat_array
 
 T = t.TypeVar("T")
-EntryType = t.TypeVar("EntryType")
 ElemType = t.TypeVar("ElemType")
 
 
-def limits_to_cumulative(links: t.Sequence[Link]) -> list[Link]:
-    limits = itertools.accumulate(l.limit for l in links)
-    return [Link(l.digest, limit) for l, limit in zip(links, limits)]
+def limits_to_cumulative(links: t.Iterable[Link]) -> list[Link]:
+    # Materialize first, so that we don't run the same generator twice.
+    digests, limits = zip(*((link.digest, link.limit) for link in links))
+    limits = itertools.accumulate(limits)
+    return [Link(digest, limit) for digest, limit in zip(digests, limits)]
 
 
 def limits_to_individual(links: t.Sequence[Link]) -> list[Link]:
@@ -44,31 +52,59 @@ def limits_to_individual(links: t.Sequence[Link]) -> list[Link]:
 
 
 @dataclass
-class LinkTree:
-    root: Block
-    store: BlockStore
+class LinkTree(t.Generic[ElemType]):
+    root: ec.Array
+    fetch: t.Callable[[bytes], Block]
+    elem_type: ec.EntryType
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.root, ec.Links)
+            and self.root.entry_type() != self.elem_type
+        ):
+            raise ValueError(
+                f"Array type mismatch: expected LINKS or {self.elem_type.name}, "
+                f"got {self.root.entry_type().name}"
+            )
+        if (
+            isinstance(self.root, ec.Links)
+            and self.root.leaf_type is not None
+            and self.root.leaf_type != self.elem_type
+        ):
+            raise ValueError(
+                f"Leaf type mismatch: expected {self.elem_type.name}, "
+                f"got {self.root.leaf_type.name}"
+            )
 
     def __len__(self) -> int:
         return self.root.element_count()
 
-    def find_leaf(self, relative_index: int) -> tuple[int, Block]:
+    def find_leaf(self, relative_index: int) -> tuple[int, ec.Array[ElemType]]:
         node = self.root
-        if not isinstance(node, LinksBlock):
+        if not isinstance(node, ec.Links):
             # short circuit
             return relative_index, node
 
         expected_size = node.element_count()
-        max_depth = DEPTH_MAX + 1
+        max_depth = ec.DESCENT_DEPTH_MAX
 
         # use a loop instead of recursion
-        while isinstance(node, LinksBlock) and expected_size > 1:
-            # verify depth against expected from previous round
-            if node.depth >= max_depth:
+        is_root = True
+        while isinstance(node, ec.Links):
+            # verify depth against expected from previous round. The root has no
+            # parent, so only its descendants are checked.
+            if not is_root and node.descent_depth >= max_depth:
                 raise ValueError(
-                    f"Child LINKS depth {node.depth} is not less than "
+                    f"Child LINKS depth {node.descent_depth} is not less than "
                     f"parent depth {max_depth}"
                 )
-            max_depth = node.depth
+            is_root = False
+            max_depth = node.descent_depth
+            if node.leaf_type is not None and node.leaf_type != self.elem_type:
+                raise ValueError(
+                    f"Leaf type mismatch: expected {self.elem_type.name}, "
+                    f"got {node.leaf_type.name}"
+                )
             # verify actual size against expected from previous round
             actual_size = node.element_count()
             if expected_size != actual_size:
@@ -86,28 +122,36 @@ class LinkTree:
             # adjust relative index
             relative_index -= prev_limit
             # descend
-            node = self.store.fetch(link.digest)
+            node = self.fetch(link.digest).body
+
+        if node.entry_type() != self.elem_type:
+            raise ValueError(
+                f"Expected {self.elem_type.name} leaf, got {node.entry_type().name}"
+            )
 
         # now `node` is a leaf block
-        if (actual_size := node.element_count()) != expected_size:
-            raise ValueError(f"Expected {expected_size} elements, got {actual_size}")
+        if node.element_count() != expected_size:
+            raise ValueError(
+                f"Expected {expected_size} elements, got {node.element_count()}"
+            )
         return relative_index, node
 
     def collect_leaves(
         self, index: slice = slice(None)
-    ) -> tuple[int, t.Sequence[Block]]:
+    ) -> t.Iterable[tuple[int, ec.Array]]:
         total_size = len(self)
         range_start, range_stop, _step = index.indices(total_size)
         if _step != 1:
             raise NotImplementedError("Step not supported")
 
         if range_start >= range_stop:
-            return range_start, []
+            return
 
-        if not isinstance(self.root, LinksBlock):
-            return 0, [self.root]
+        if not isinstance(self.root, ec.Links):
+            yield 0, self.root
+            return
 
-        leaves: list[Block] = []
+        leaves: list[ec.Array] = []
 
         def overlaps_query(block_start: int, block_size: int) -> bool:
             block_stop = block_start + block_size
@@ -115,8 +159,8 @@ class LinkTree:
 
         # Stack contains (block, global_start, expected_size, max_depth) in DFS order.
         # Children are pushed in reverse so stack top = first child to visit.
-        stack: list[tuple[Block, int, int, int]] = [
-            (self.root, 0, total_size, DEPTH_MAX + 1)
+        stack: list[tuple[ec.Array, int, int, int]] = [
+            (self.root, 0, total_size, ec.DESCENT_DEPTH_MAX)
         ]
         returned_start = 0
 
@@ -128,87 +172,67 @@ class LinkTree:
                     f"Expected {expected_size} elements, got {actual_size}"
                 )
 
-            if not isinstance(block, LinksBlock):
+            if not isinstance(block, ec.Links):
+                if block.entry_type() != self.elem_type:
+                    raise ValueError(
+                        f"Expected {self.elem_type.name} leaf, got {block.entry_type().name}"
+                    )
                 if overlaps_query(block_start, expected_size):
-                    if not leaves:
-                        # mark the global start offset of the first leaf
-                        returned_start = block_start
-                    leaves.append(block)
+                    yield block_start, block
                 continue
 
-            if block.depth >= max_depth:
+            if block is not self.root and block.descent_depth >= max_depth:
                 raise ValueError(
-                    f"Child LINKS depth {block.depth} is not less than "
+                    f"Child LINKS depth {block.descent_depth} is not less than "
                     f"parent depth {max_depth}"
+                )
+            if block.leaf_type is not None and block.leaf_type != self.elem_type:
+                raise ValueError(
+                    f"Leaf type mismatch: expected {self.elem_type.name}, "
+                    f"got {block.leaf_type.name}"
                 )
 
             prev_limit = 0
-            children: list[tuple[Block, int, int, int]] = []
-            for link in block:
+            children: list[tuple[ec.Array, int, int, int]] = []
+            for link in block.links:
                 child_size = link.limit - prev_limit
                 child_start = block_start + prev_limit
                 prev_limit = link.limit
                 if not overlaps_query(child_start, child_size):
                     continue
-                child = self.store.fetch(link.digest)
-                children.append((child, child_start, child_size, block.depth))
+                child = self.fetch(link.digest).body
+                children.append((child, child_start, child_size, block.descent_depth))
 
             stack.extend(reversed(children))
 
         return returned_start, leaves
 
 
-class BytestringTree:
-    def __init__(self, root: Block, store: BlockStore) -> None:
-        self.tree = LinkTree(root, store)
-
-    def to_bytes(self) -> bytes:
-        _start, leaves = self.tree.collect_leaves()
-        if not all(isinstance(leaf, DataBlock) for leaf in leaves):
-            raise ValueError("Expected DataBlock leaves")
-        data_leaves = t.cast(list[DataBlock], leaves)
-        return b"".join(leaf.data for leaf in data_leaves)
-
-
-class TreeArray(ABC, t.Sequence[T], t.Generic[T, ElemType, EntryType]):
+class TreeArray(ABC, t.Sequence[T], t.Generic[T, ElemType]):
     """A link-tree backed array.
 
     Each kind of array has the following types:
-    * `EntryType`: The type of **entries** stored in the leaves of the link tree:
-       - for DATA and SLOTS blocks, the entries are raw bytes;
-       - for TABLE blocks, the entries are TABLE block entries, most typically blocks or links.
     * `ElemType`: The logical type of the tree elements:
        - for data arrays, fixed-size `bytes` chunks
-       - for arrays of bytestrings, variable-size `bytes`
-       - for table arrays, usually a certain kind of `Block`
-    * `T`: The Python type that this tree represents. Converted by the `decode_element` callback.
-      (e.g., for arrays of primitives, `T` would be `int` or `float` decoded from the bytes chunk)
+       - for table arrays, `entry.Slot` objects
+    * `T`: The Python type that this tree represents. Converted by the
+      `decode_element` callback.
+      (e.g., for arrays of primitives, `T` would be `int` or `float` decoded
+      from the bytes chunk)
     """
 
     def __init__(
         self,
-        block: Block,
-        store: BlockStore,
+        root: ec.Array,
+        fetch: t.Callable[[bytes], Block],
+        leaf_type: ec.EntryType,
         decode_element: t.Callable[[ElemType], T],
     ) -> None:
-        self.tree = LinkTree(block, store)
+        self.tree = LinkTree(root, fetch, leaf_type)
         self.decode_element = decode_element
 
     def __len__(self) -> int:
         return len(self.tree)
-
-    @abstractmethod
-    def entry_to_element(self, entry: EntryType) -> ElemType:
-        """Convert a leaf block to a Python element."""
-        raise NotImplementedError
-
-    @abstractmethod
-    def leaf_to_list(self, leaf: Block) -> t.Sequence[EntryType]:
-        raise NotImplementedError
-
-    def decode_entry(self, entry: EntryType) -> T:
-        elem = self.entry_to_element(entry)
-        return self.decode_element(elem)
 
     @t.overload
     def __getitem__(self, index: int) -> T: ...
@@ -219,26 +243,27 @@ class TreeArray(ABC, t.Sequence[T], t.Generic[T, ElemType, EntryType]):
         if isinstance(index, int):
             # easy case: just find the leaf and return the element
             relative_index, leaf = self.tree.find_leaf(index)
-            entries = self.leaf_to_list(leaf)
-            return self.decode_entry(entries[relative_index])
+            return self.decode_element(leaf[relative_index])
 
-        global_start, leaves = self.tree.collect_leaves(index)
+        leaves = self.tree.collect_leaves(index)
         range_start, range_stop, _step = index.indices(len(self))
         if _step != 1:
             raise NotImplementedError("Step not supported")
 
-        slice_start = range_start - global_start
-        slice_stop = range_stop - global_start
-        entries = []
-        for leaf in leaves:
-            entries.extend(self.leaf_to_list(leaf))
-        return [self.decode_entry(elem) for elem in entries[slice_start:slice_stop]]
+        result = []
+        for block_start, leaf in leaves:
+            for i, entry in enumerate(leaf):
+                global_idx = block_start + i
+                if not range_start <= global_idx < range_stop:
+                    continue
+                result.append(self.decode_element(entry))
+        return result
 
     def __iter__(self) -> t.Iterator[T]:
-        _start, leaves = self.tree.collect_leaves()
-        for leaf in leaves:
-            for entry in self.leaf_to_list(leaf):
-                yield self.decode_entry(entry)
+        leaves = self.tree.collect_leaves()
+        for _, leaf in leaves:
+            for entry in leaf:
+                yield self.decode_element(entry)
 
     def __eq__(self, other: t.Any) -> bool:
         if not isinstance(other, t.Sequence):
@@ -248,282 +273,126 @@ class TreeArray(ABC, t.Sequence[T], t.Generic[T, ElemType, EntryType]):
         return all(a == b for a, b in zip(self, other))
 
 
-class DataArray(TreeArray[T, bytes, bytes]):
-    def __init__(
-        self,
-        root: Block,
-        store: BlockStore,
-        stride: int,
-        decode_element: t.Callable[[bytes], T] = lambda x: x,
-    ) -> None:
-        super().__init__(root, store, decode_element)
-        self.stride = stride
-
-    def _verify_leaf(self, leaf: Block) -> DataBlock:
-        if not isinstance(leaf, DataBlock):
-            raise ValueError(f"Expected DATA leaf, got {type(leaf).__name__}")
-        if leaf.stride != self.stride:
-            raise ValueError(
-                f"DATA block stride {leaf.stride} does not match "
-                f"expected {self.stride}"
-            )
-        return leaf
-
-    def leaf_to_list(self, leaf: Block) -> t.Sequence[bytes]:
-        verified = self._verify_leaf(leaf)
-        return list(unpack_flat_array(verified.data, self.stride))
-
-    def entry_to_element(self, entry: bytes) -> bytes:
-        return entry
-
-
-class BytestringArray(TreeArray[T, bytes, bytes | Link | Block]):
-    def __init__(
-        self,
-        root: Block,
-        store: BlockStore,
-        decode_element: t.Callable[[bytes], T] = lambda x: x,
-    ) -> None:
-        super().__init__(root, store, decode_element)
-        self.store = store
-
-    def leaf_to_list(self, leaf: Block) -> t.Sequence[bytes | Link | Block]:
-        if isinstance(leaf, SlotsBlock):
-            return leaf.get_entries()
-        if isinstance(leaf, TableBlock):
-            leaves: list[Link | Block] = []
-            for entry in leaf:
-                match entry:
-                    case BlockEntry(block=block):
-                        leaves.append(block)
-                    case LinkEntry(link=link):
-                        leaves.append(link)
-                    case _:
-                        raise ValueError(
-                            f"Expected BlockEntry or LinkEntry, got {type(entry).__name__}"
-                        )
-            return leaves
-        raise ValueError(
-            f"Expected SlotsBlock or TableBlock, got {type(leaf).__name__}"
-        )
-
-    def entry_to_element(self, entry: bytes | Link | Block) -> bytes:
-        if isinstance(entry, bytes):
-            return entry
-        if isinstance(entry, Link):
-            block = self.store.fetch(entry.digest)
-        else:
-            block = entry
-        bytestring = BytestringTree(block, self.store)
-        return bytestring.to_bytes()
-
-
-class TableArray(TreeArray[T, Block, Block | Link]):
-    def __init__(
-        self,
-        root: Block,
-        store: BlockStore,
-        decode_element: t.Callable[[Block], T] = lambda x: x,
-    ) -> None:
-        super().__init__(root, store, decode_element)
-        self.store = store
-
-    def leaf_to_list(self, leaf: Block) -> t.Sequence[Block | Link]:
-        if not isinstance(leaf, TableBlock):
-            raise ValueError(f"Expected TableBlock, got {type(leaf).__name__}")
-        result: list[Block | Link] = []
-        for entry in leaf:
-            match entry:
-                case BlockEntry(block=block):
-                    result.append(block)
-                case LinkEntry(link=link):
-                    result.append(link)
-                case _:
-                    raise ValueError(
-                        f"Expected BlockEntry or LinkEntry, got {type(entry).__name__}"
-                    )
-        return result
-
-    def entry_to_element(self, entry: Block | Link) -> Block:
-        if isinstance(entry, Link):
-            return self.store.fetch(entry.digest)
-        else:
-            return entry
-
-
 # ============================================================
 # Encode side: building arrays into blocks
 # ============================================================
 
 
-def build_bytestring_tree(data: bytes, store: BlockStore) -> Block:
-    """Build a bytestring tree from a list of bytes."""
-    if not data:
-        return DataBlock.build(b"", stride=1)
-
-    blocks: list[Block] = []
-    max_data_size = SIZE_MAX - 4  # block header + elem_info
-    for i in range(0, len(data), max_data_size):
-        chunk = data[i : i + max_data_size]
-        block = DataBlock.build(chunk, stride=1)
-        blocks.append(block)
-    return linktree_reduce(blocks, store)
-
-
-def build_data_array(elements: list[bytes], stride: int, store: BlockStore) -> Block:
+def build_data_array(elements: list[bytes], align: int) -> ec.BlockTree:
     """Build a DATA array, possibly spanning multiple blocks as a link tree.
 
-    All elements must be the same size. `stride` is the per-element stride
-    (including alignment padding) used for the DATA block's elem_info header.
+    All elements must be the same size. When encoding, their stride is the size
+    aligned-up to the alignment.
     """
     if not elements:
-        return DataBlock.build(b"", stride=stride)
+        return ec.BlockTree(ec.Data.empty(align))
 
-    max_elems_per_block = (SIZE_MAX - 4) // stride
+    stride = align_up(len(elements[0]), align)
+    max_elems_per_block = SIZE_MAX // stride
 
     if max_elems_per_block == 0:
         raise ValueError(f"Stride {stride} too large for block")
 
-    # Chunk into multiple blocks
-    blocks: list[Block] = []
-    for chunk in itertools.batched(elements, max_elems_per_block):
-        block = DataBlock.build_array(list(chunk), stride=stride)
-        blocks.append(block)
+    # Chunk into multiple blocks, using fair chunking for a balanced tree.
+    data_chunks: list[ec.Data] = []
+    for chunk in chunk_even_sized(elements, max_elems_per_block):
+        packed = pack_flat_array(chunk, stride)
+        data_chunks.append(ec.Data(align=align, stride=stride, data=memoryview(packed)))
 
-    return linktree_reduce(blocks, store)
-
-
-def build_bytestring_array(elements: t.Sequence[bytes], store: BlockStore) -> Block:
-    """Build a SLOTS array, possibly spanning multiple blocks as a link tree."""
-    if not elements:
-        return SlotsBlock.build_slots([])
-
-    # Pack elements into SLOTS blocks sequentially
-    blocks: list[Block] = []
-    current_items: list[bytes] = []
-    current_block_size = 2 + 2  # header + sentinel
-
-    def seal_current() -> None:
-        nonlocal current_block_size
-        current_block_size = 2 + 2  # header + sentinel
-        if not current_items:
-            return
-        block = SlotsBlock.build_slots(current_items)
-        blocks.append(block)
-        current_items.clear()
-
-    for elem in elements:
-        # Check if this element can fit alone in a block:
-        # header + offset + sentinel + element
-        if 2 + 4 + len(elem) > SIZE_MAX:
-            seal_current()
-            bytestring_tree = build_bytestring_tree(elem, store)
-            table = Table([BlockEntry(bytestring_tree)])
-            blocks.append(table.build(store))
-            continue
-
-        # Check if adding this element and its offset would exceed block size
-        if current_block_size + 2 + len(elem) > SIZE_MAX:
-            # Seal current block
-            seal_current()
-
-        current_items.append(elem)
-        current_block_size += 2 + len(elem)
-
-    # Seal final block
-    seal_current()
-
-    return linktree_reduce(blocks, store)
+    return linktree_reduce(data_chunks)
 
 
-def build_table_array(elements: t.Sequence[TableEntry], store: BlockStore) -> Block:
+def build_data_array_from_buffer(
+    buffer: tx.Buffer, align: int, stride: int
+) -> ec.BlockTree:
+    """Build a DATA array from a buffer.
+
+    The buffer is expected to be a flat array of elements, each of size
+    `stride`. This function will pick a chunk size based on the maximum number
+    of elements that fit in a block, construct DATA blocks from the chunks, and
+    link them together to form a link tree.
+    """
+    buffer = memoryview(buffer)
+    if not buffer:
+        return ec.BlockTree(ec.Data(data=memoryview(b""), align=align, stride=stride))
+
+    max_elems_per_block = SIZE_MAX // stride
+    if max_elems_per_block == 0:
+        raise ValueError(f"Stride {stride} too large for block")
+
+    indices = list(range(len(buffer) // stride))
+    data_chunks: list[ec.Data] = []
+    offset = 0
+    for chunk in chunk_even_sized(indices, max_elems_per_block):
+        size = len(chunk)
+        data_chunks.append(
+            ec.Data(
+                align=align,
+                stride=stride,
+                data=buffer[offset : offset + size * stride],
+            )
+        )
+        offset += size * stride
+    return linktree_reduce(data_chunks)
+
+
+def build_table_array(elements: t.Iterable[ec.Array]) -> ec.BlockTree:
     """Build a TABLE array of complex elements.
 
     Uses the "always inline" algorithm: embed each element as a BLOCK entry
     when possible, fall back to LINK for elements too large to ever embed.
     """
+    outlinks = ec.BlockStore()
+    elements = list(elements)
     if not elements:
-        return TableBlock.build(0, [], b"")
+        return ec.BlockTree(ec.Table.empty())
 
-    result_blocks: list[Block] = []
-    current_table = Table([])
+    result_bodies: list[ec.Array] = []
 
-    def seal_current() -> None:
-        nonlocal current_table
-        if not current_table.entries:
-            return
-        result_blocks.append(current_table.build(store))
-        current_table = Table([])
+    while elements:
+        table = ec.fit_table(elements)
+        outlinks.update(table.outlinks)
+        result_bodies.append(table.root)
 
-    for elem in elements:
-        try:
-            table_alone = Table([elem])
-            table_alone.fit(store)
-        except ValueError:
-            # Too large to embed; use LINK
-            elem = outlink(elem, store)
-
-        # Does it fit in the current block?
-        trial = Table(current_table.entries + [elem])
-        try:
-            trial.fit(store)
-            current_table = trial  # keep outlinking decisions
-        except ValueError:
-            seal_current()
-            current_table = Table([elem])
-
-    seal_current()
-
-    return linktree_reduce(result_blocks, store)
+    return linktree_reduce(result_bodies).extended_with(outlinks)
 
 
-def linktree_reduce(
-    leaf_blocks: t.Sequence[Block],
-    store: BlockStore,
-    depth: int = 0,
-) -> Block:
+def linktree_reduce(leaves: t.Sequence[ec.Array], depth: int = 0) -> ec.BlockTree:
     """Reduces a non-empty list to a single root block.
 
     Returns a single Block. If the list has just one element, it is returned.
-    Otherwise, builds a link tree from the list and returns its root.
+    Otherwise, builds a link tree from the list and returns its root. `leaf_type`
+    is the logical type of every leaf of the tree.
 
     `depth` is the current depth of the link tree. This value is used directly,
     the function does not verify depths of passed-in child blocks.
     """
-    if depth > DEPTH_MAX:
-        raise ValueError(f"Depth {depth} exceeds maximum {DEPTH_MAX}")
+    if depth >= ec.DESCENT_DEPTH_MAX:
+        raise ValueError(f"Depth {depth} exceeds maximum {ec.DESCENT_DEPTH_MAX - 1}")
 
-    if not leaf_blocks:
+    if not leaves:
         raise ValueError("Cannot build links tree from empty list")
 
-    if len(leaf_blocks) == 1:
-        return leaf_blocks[0]
+    if len(leaves) == 1:
+        return ec.BlockTree(leaves[0])
+
+    leaf_type = ec.leaf_type_of(leaves[0])
 
     # How many links fit in one LINKS block?
-    # LINKS block: 4 bytes header + 36 * n links
-    max_links_per_block = (SIZE_MAX - 4) // Link.SIZE
+    # LINKS content: 36 * n links; block header is 4 bytes.
+    max_links_per_block = SIZE_MAX // Link.SIZE
 
-    tail_size = len(leaf_blocks) % max_links_per_block
-    if len(leaf_blocks) > max_links_per_block and tail_size > 0:
-        # if there is a tail, that is:
-        # * we have more than one full link-block worth of elements (len(leaf_blocks) > max_links_per_block)
-        # * and the last block is not full (len(leaf_blocks) % max_links_per_block > 0)
-        # then cut off the tail and push it up a level
-        leaf_blocks, tail = leaf_blocks[:-tail_size], leaf_blocks[-tail_size:]
-    else:
-        tail = []
+    outlinks = [ec.OutlinkedBlock.outlink(entry) for entry in leaves]
+    store = ec.BlockStore(outlinks)
+    inner_blocks: list[ec.Array] = []
 
-    links = [Link(store.store(entry), entry.element_count()) for entry in leaf_blocks]
-    inner_blocks: list[Block] = []
-
-    for chunk in itertools.batched(links, max_links_per_block):
-        block = LinksBlock.build(limits_to_cumulative(chunk), depth=depth)
-        inner_blocks.append(block)
-
-    # ...reattach the tail for recursive call
-    inner_blocks.extend(tail)
+    for chunk in chunk_even_sized(outlinks, max_links_per_block):
+        links = limits_to_cumulative(ol.link for ol in chunk)
+        inner_blocks.append(
+            ec.Links(descent_depth=depth, leaf_type=leaf_type, links=links)
+        )
 
     if len(inner_blocks) == 1:
-        return inner_blocks[0]
+        return ec.BlockTree(inner_blocks[0], store)
 
-    return linktree_reduce(inner_blocks, store, depth + 1)
+    return linktree_reduce(inner_blocks, depth + 1).extended_with(store)

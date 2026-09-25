@@ -5,10 +5,10 @@ from __future__ import annotations
 import typing as t
 from enum import IntEnum
 
-from .codec import Block, TableBlock
-from .codec.table import NULL_ENTRY, BlockEntry, TableEntry
-from .data_model.common import BlockDecoderType, FieldType, resolve_entry_to_block
-from .fitting import Table
+from . import codec as ec
+from .data_model.adapter import AdapterCodec, AdapterFieldType
+from .data_model.common import FetchFn, FieldType
+from .data_model.struct import StructField, StructType
 from .schema import (
     I32,
     I64,
@@ -21,7 +21,6 @@ from .schema import (
     EnumType,
     String,
 )
-from .store import BlockStore
 
 if t.TYPE_CHECKING:
     from trezorlib import protobuf
@@ -29,24 +28,47 @@ if t.TYPE_CHECKING:
 MT = t.TypeVar("MT", bound="protobuf.MessageType")
 
 
-class _MessageRef(BlockDecoderType[MT]):
+class _MessageRef(AdapterFieldType[MT, t.Mapping[str, t.Any]]):
+    """Adapter from a protobuf message to the StructType of its fields.
+
+    The adapter is built on first use so a message that contains itself does
+    not recurse while the field list is constructed. Building the message
+    reads every field, so a one-link outlink is followed then.
+    """
+
     def __init__(self, msg_type: type[MT]) -> None:
         self.msg_type = msg_type
+        adapter = AdapterCodec(encode=self._to_mapping, decode=self._from_mapping)
+        struct = _hb_struct_for_message(msg_type)
+        super().__init__(struct, adapter)
 
-    def encode(self, value: MT, store: BlockStore) -> TableEntry:
-        return _serialize_entry(value, store)
+    def _to_mapping(self, msg: MT) -> t.Mapping[str, t.Any]:
+        mapping: dict[str, t.Any] = {}
+        for field in self.msg_type.FIELDS.values():
+            value = getattr(msg, field.name, None)
+            if field.repeated and value is None:
+                value = []
+            if value is None or (field.repeated and not value):
+                continue
+            mapping[field.name] = value
+        return mapping
 
-    def decode(self, entry: TableEntry, store: BlockStore) -> MT:
-        block = resolve_entry_to_block(entry, store)
-        return self.block_decoder(store)(block)
-
-    def block_decoder(self, store: BlockStore) -> t.Callable[[Block], MT]:
-        def decode_block(block: Block) -> MT:
-            if not isinstance(block, TableBlock):
-                raise ValueError(f"Expected TABLE block, got {type(block)}")
-            return _deserialize_from_table(self.msg_type, block, store)
-
-        return decode_block
+    def _from_mapping(self, mapping: t.Mapping[str, t.Any]) -> MT:
+        kwargs: dict[str, t.Any] = {}
+        for ftag, field in self.msg_type.FIELDS.items():
+            value = mapping[field.name]
+            if value is None:
+                if field.repeated:
+                    kwargs[field.name] = []
+                elif field.required:
+                    raise ValueError(
+                        f"Required field '{field.name}' (tag {ftag}) is missing"
+                    )
+                elif field.default is not None:
+                    kwargs[field.name] = field.default
+                continue
+            kwargs[field.name] = value
+        return self.msg_type(**kwargs)
 
 
 # Protobuf type name -> hashbuffers schema type
@@ -82,61 +104,53 @@ def _hb_type_for_field(field: "protobuf.Field") -> FieldType[t.Any]:
     return msg_type
 
 
-def _serialize_entry(msg: "protobuf.MessageType", store: BlockStore) -> BlockEntry:
-    mtype = msg.__class__
-    if not mtype.FIELDS:
-        table = TableBlock.build(0, [], b"")
-        return BlockEntry(table)
-
-    entries: dict[int, TableEntry] = {}
-
-    for ftag, field in mtype.FIELDS.items():
-        value = getattr(msg, field.name, None)
-        if field.repeated and value is None:
-            value = []
-        if value is None:
-            continue
-        if field.repeated and not value:
-            continue
-        entries[ftag - 1] = _hb_type_for_field(field).encode(value, store)
-
-    max_index = max(entries.keys(), default=-1)
-    entries_list: list[TableEntry] = [NULL_ENTRY] * (max_index + 1)
-    for ftag, entry in entries.items():
-        entries_list[ftag] = entry
-
-    return Table(entries_list).build_entry(store)
-
-
-def serialize(msg: "protobuf.MessageType", store: BlockStore) -> bytes:
-    entry = _serialize_entry(msg, store)
-    return entry.encode()
-
-
-def _deserialize_from_table(
-    msg_type: type[MT], table: TableBlock, store: BlockStore
-) -> MT:
-    kwargs: dict[str, t.Any] = {}
-
+def _hb_struct_for_message(msg_type: type[MT]) -> StructType:
+    fields: list[StructField[t.Any]] = []
     for ftag, field in msg_type.FIELDS.items():
-        value = _hb_type_for_field(field).decode_or_none(table[ftag - 1], store)
-
-        if value is None:
-            if field.repeated:
-                kwargs[field.name] = []
-            elif field.required:
-                raise ValueError(
-                    f"Required field '{field.name}' (tag {ftag}) is missing"
-                )
-            elif field.default is not None:
-                kwargs[field.name] = field.default
-            continue
-
-        kwargs[field.name] = value
-
-    return msg_type(**kwargs)
+        fields.append(
+            StructField(
+                index=ftag - 1,
+                name=field.name,
+                type=_hb_type_for_field(field),
+                required=False,
+            )
+        )
+    return StructType(fields, msg_type.MESSAGE_WIRE_TYPE)
 
 
-def deserialize(msg_type: type[MT], data: bytes, store: BlockStore) -> MT:
-    table = TableBlock.decode(data)
-    return _deserialize_from_table(msg_type, table, store)
+def serialize(msg: "protobuf.MessageType") -> tuple[bytes, ec.BlockStore]:
+    tree = _MessageRef(type(msg)).encode(msg)
+    block = ec.Block.from_array(tree.root)
+    return block.encode(), tree.outlinks
+
+
+def deserialize(
+    msg_type: type[MT],
+    data: bytes,
+    fetch: FetchFn | ec.BlockStore,
+) -> MT:
+    if isinstance(fetch, ec.BlockStore):
+        fetch = fetch.fetch
+    table = ec.TableBlock.decode(data)
+    return _MessageRef(msg_type).decode(table.body, fetch)
+
+
+def message_from_json(
+    type_name: str, payload: dict[str, t.Any]
+) -> "protobuf.MessageType":
+    """Rebuild a trezorlib MessageType from a JSON corpus record.
+
+    ``type_name`` is the class name in ``trezorlib.messages`` (the ``type`` field
+    of a ``tests/protobuf_corpus`` record); ``payload`` is that record's
+    ``payload`` dict as produced by ``protobuf.to_dict(..., hexlify_bytes=True)``.
+    """
+    from trezorlib import messages
+    from trezorlib import protobuf as pb
+
+    try:
+        cls = getattr(messages, type_name)
+    except AttributeError as e:
+        raise ValueError(f"Unknown protobuf message type: {type_name}") from e
+    if not isinstance(cls, type) or not issubclass(cls, pb.MessageType):
+        raise ValueError(f"Not a protobuf message class: {type_name}")
+    return pb.dict_to_proto(cls, payload)

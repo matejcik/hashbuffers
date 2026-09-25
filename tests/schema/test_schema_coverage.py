@@ -54,16 +54,16 @@ class TestFieldDescriptor:
 
         assert isinstance(Simple.x, Field)
 
-    def test_unset_field_returns_none(self):
-        """Accessing a field that was never set should return None."""
+    def test_unset_optional_field_returns_none(self):
+        """An optional field left out of the constructor reads back as None."""
 
         class Simple(HashBuffer):
-            x: int | None = Field(0, U8)
-            y: int | None = Field(1, U16)
+            x: int | None = Field(0, U8, required=False)
+            y: int | None = Field(1, U16, required=False)
 
-        obj = Simple.__new__(Simple)
-        obj._hb_state = {}  # type: ignore[attr-defined]  # empty state, fields not populated
-        assert obj.x is None
+        obj = Simple(x=1)
+        assert obj.x == 1
+        assert obj.y is None
 
 
 class TestArrayTypeDispatch:
@@ -78,7 +78,7 @@ class TestArrayTypeDispatch:
             data: t.Sequence[int] | None = Field(0, Array(U32, count=5000))
 
         obj = Big(data=list(range(5000)))
-        decoded = Big.decode(obj.encode(store), store)
+        decoded = Big.decode(*obj.encode())
         assert decoded.data == list(range(5000))
 
     def test_block_decoder_type_array(self, store):

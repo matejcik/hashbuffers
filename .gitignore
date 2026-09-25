@@ -4,3 +4,7 @@ __pycache__
 .DS_Store
 /.coverage
 /.vscode
+/stats/*.json
+/codegen/target
+/example/target
+/rust/target

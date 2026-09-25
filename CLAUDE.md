@@ -59,10 +59,9 @@ The module → test mapping:
 | Source module | Dedicated tests |
 |---|---|
 | `codec/base.py` | `tests/test_block_base.py` |
+| `codec/table.py` | `tests/test_table_block.py`, `tests/test_slots_block.py` |
 | `codec/data.py` | `tests/test_data_block.py` |
 | `codec/links.py` | `tests/test_links_block.py` |
-| `codec/slots.py` | `tests/test_slots_block.py` |
-| `codec/table.py` | `tests/test_table_block.py` |
 | `codec/io.py` | (covered transitively by other codec tests) |
 | `data_model/*` | `tests/data_model/` |
 | `arrays.py` | `tests/arrays/` |

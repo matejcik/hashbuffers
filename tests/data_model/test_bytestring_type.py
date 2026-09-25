@@ -1,47 +1,49 @@
 """Unit tests for data_model.array.BytestringType — encode, decode, null."""
 
-import pytest
-
-from hashbuffers.codec import Link, TableBlock
-from hashbuffers.codec.table import NullEntry, TableEntryRaw, TableEntryType
+from hashbuffers import codec as ec
 from hashbuffers.data_model.array import BytestringType
-from hashbuffers.fitting import Table
 
 
 class TestBytestringType:
-    def test_encode_decode_roundtrip(self, store):
+    def test_encode_decode_roundtrip(self):
         bt = BytestringType()
-        entry = bt.encode(b"hello", store)
-        t = Table([entry])
-        table = t.build(store)
-        result = bt.decode(table[0], store)
-        assert result == b"hello"
+        tree = bt.encode(b"hello")
+        assert isinstance(tree.root, ec.Data)
+        assert bt.decode(tree.root, tree.outlinks.fetch) == b"hello"
 
-    def test_decode_null(self):
-        table = TableBlock.build(0, [TableEntryRaw(TableEntryType.NULL, 0)], b"")
-        assert isinstance(table[0], NullEntry)
-
-    def test_decode_link(self, store):
-        """LINK entry should be fetched and decoded."""
-        from hashbuffers.arrays import build_bytestring_tree
+    def test_decode_link(self):
+        """A one-link outlink to a DATA block is fetched and decoded."""
+        from hashbuffers.arrays import build_data_array_from_buffer
 
         bt = BytestringType()
-        block = build_bytestring_tree(b"linked data", store)
-        digest = store.store(block)
-        link_bytes = Link(digest, 1).encode()
-        heap_start = TableBlock.heap_start(1)
-        table = TableBlock.build(
-            0,
-            [TableEntryRaw(TableEntryType.LINK, heap_start)],
-            link_bytes,
-        )
-        result = bt.decode(table[0], store)
+        # a `bytes` field is a flat `u8<..>` array, so stride 1
+        array = build_data_array_from_buffer(b"linked data", align=1, stride=1).root
+        outlink = ec.OutlinkedBlock.outlink(array)
+        links = ec.Links(descent_depth=0, links=[outlink.link])
+        store = ec.BlockStore([outlink])
+        result = bt.decode(links, store.fetch)
         assert result == b"linked data"
 
-    def test_encode_empty(self, store):
+    def test_encode_empty(self):
         bt = BytestringType()
-        entry = bt.encode(b"", store)
-        t = Table([entry])
-        table = t.build(store)
-        result = bt.decode(table[0], store)
+        tree = bt.encode(b"")
+        result = bt.decode(tree.root, tree.outlinks.fetch)
         assert result == b""
+
+    def test_oversized_bytestring_is_split_across_blocks(self):
+        """A byte string bigger than one block is a DATA link tree.
+
+        A single Data of this size cannot be a table slot: Entry.value is 13
+        bits, and a block's content cannot exceed SIZE_MAX, so the struct
+        fitter cannot outlink it whole.
+        """
+        bt = BytestringType()
+        payload = b"x" * (ec.SIZE_MAX + 100)
+        tree = bt.encode(payload)
+
+        assert tree.root.byte_size() <= ec.SIZE_MAX
+        for outlink in tree.outlinks.blocks.values():
+            block = ec.Block.decode(outlink.block_bytes)
+            assert block.header.data_size <= ec.SIZE_MAX
+
+        assert bt.decode(tree.root, tree.outlinks.fetch) == payload

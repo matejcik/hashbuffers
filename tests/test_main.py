@@ -20,13 +20,13 @@ class _FakeStdin:
 
 
 def test_try_decode_hex() -> None:
-    raw = bytes.fromhex("080001002a200000")
+    raw = bytes.fromhex("060001002a20")
     assert _try_decode(raw.hex()) == raw
     assert _try_decode(f"  {raw.hex()}  ") == raw
 
 
 def test_try_decode_base64() -> None:
-    raw = bytes.fromhex("080001002a200000")
+    raw = bytes.fromhex("060001002a20")
     encoded = base64.b64encode(raw).decode("ascii")
     assert _try_decode(encoded) == raw
 
@@ -37,13 +37,13 @@ def test_try_decode_invalid() -> None:
 
 
 def test_read_stdin_hex(monkeypatch: pytest.MonkeyPatch) -> None:
-    raw = bytes.fromhex("080001002a200000")
+    raw = bytes.fromhex("060001002a20")
     monkeypatch.setattr(sys, "stdin", _FakeStdin(raw.hex().encode("ascii")))
     assert _read_stdin() == raw
 
 
 def test_read_stdin_raw_binary(monkeypatch: pytest.MonkeyPatch) -> None:
-    raw = bytes.fromhex("080001002a200000")
+    raw = bytes.fromhex("060001002a20")
     monkeypatch.setattr(sys, "stdin", _FakeStdin(raw))
     assert _read_stdin() == raw
 
@@ -55,20 +55,23 @@ def test_read_stdin_empty_exits(monkeypatch: pytest.MonkeyPatch) -> None:
     assert exc.value.code == 1
 
 
+# Empty TABLE block: type TABLE, content size 0, struct id 0.
+_EMPTY_TABLE = "00200000"
+
+
 def test_main_hex_arg(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(sys, "argv", ["hashbuffers", "080001002a200000"])
+    monkeypatch.setattr(sys, "argv", ["hashbuffers", _EMPTY_TABLE])
     main()
     out = capsys.readouterr().out
     assert "TABLE block" in out
-    assert "INLINE value=42" in out
 
 
 def test_main_json(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(sys, "argv", ["hashbuffers", "--json", "080001002a200000"])
+    monkeypatch.setattr(sys, "argv", ["hashbuffers", "--json", _EMPTY_TABLE])
     main()
     out = capsys.readouterr().out
     assert '"block_type": "TABLE"' in out
@@ -85,7 +88,7 @@ def test_main_stdin(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(sys, "argv", ["hashbuffers"])
-    monkeypatch.setattr(sys, "stdin", _FakeStdin(b"080001002a200000"))
+    monkeypatch.setattr(sys, "stdin", _FakeStdin(_EMPTY_TABLE.encode("ascii")))
     main()
     out = capsys.readouterr().out
     assert "TABLE block" in out
@@ -95,9 +98,11 @@ def test_main_max_depth(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # A 3-level nested TABLE; --max-depth 1 stops descent after one level.
-    inner = bytes.fromhex("04000000")  # empty TABLE
-    level1 = bytes.fromhex("0c0001000880") + b"\x00\x00" + inner
-    level2 = bytes.fromhex("140001000880") + b"\x00\x00" + level1
+    # Embedded TABLE elements are headerless arrays: a 2-byte vtable entry whose
+    # value is the heap start (2), followed by 2 bytes of padding to 4-alignment.
+    inner = b""  # empty TABLE array
+    level1 = bytes.fromhex("02200000") + inner
+    level2 = bytes.fromhex("08200000") + bytes.fromhex("02200000") + level1
     monkeypatch.setattr(sys, "argv", ["hashbuffers", "--max-depth", "1", level2.hex()])
     main()
     out = capsys.readouterr().out

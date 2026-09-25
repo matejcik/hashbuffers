@@ -14,17 +14,29 @@ from dataclasses import dataclass
 from enum import IntEnum
 from functools import cached_property
 
-from .codec import TableBlock
-from .data_model.adapter import AdapterCodec
+from . import codec as ec
+from .data_model.adapter import AdapterCodec, AdapterFieldType, FixedAdapterFieldType
 from .data_model.array import (
-    BlockArrayType,
-    BytestringArrayType,
     BytestringType,
     DataArrayType,
     FixedArrayType,
+    TableArrayType,
 )
-from .data_model.common import FieldType, FixedFieldType
-from .data_model.primitive import F32, F64, I8, I16, I32, I64, U8, U16, U32, U64
+from .data_model.common import FetchFn, FieldType, FixedFieldType
+from .data_model.primitive import (
+    F32,
+    F64,
+    I8,
+    I16,
+    I32,
+    I64,
+    U8,
+    U16,
+    U32,
+    U64,
+    PrimitiveFloat,
+    PrimitiveInt,
+)
 from .data_model.struct import StructField, StructType
 from .schema import (
     Array,
@@ -32,10 +44,8 @@ from .schema import (
     Bytes,
     HashBuffer,
     String,
-    _FixedAdapterFieldType,
     _HashBufferFieldType,
 )
-from .store import BlockStore
 
 SCHEMA_VERSION = 1
 
@@ -57,23 +67,56 @@ _BUILTIN_TO_STR: dict[FieldType, str] = {
 
 _STR_TO_BUILTIN: dict[str, FieldType] = {v: k for k, v in _BUILTIN_TO_STR.items()}
 
+# Array elements are stored as the fixed form of a primitive (`FixedPrimitiveInt`
+# / `FixedPrimitiveFloat`), not the `FieldType` singleton.
+_FIXED_TO_STR: dict[FixedFieldType[t.Any], str] = {
+    prim.as_fixed(): name
+    for prim, name in _BUILTIN_TO_STR.items()
+    if isinstance(prim, (PrimitiveInt, PrimitiveFloat))
+}
+
+
+def _primitive_name(ft: t.Any) -> str | None:
+    name = _BUILTIN_TO_STR.get(ft)
+    if name is not None:
+        return name
+    if isinstance(ft, FixedFieldType):
+        return _FIXED_TO_STR.get(ft)
+    return None
+
+
+def _adapter_of(ft: t.Any) -> AdapterCodec[t.Any, t.Any] | None:
+    if isinstance(ft, (AdapterFieldType, FixedAdapterFieldType)):
+        return ft.adapter
+    return None
+
+
 # ---- Type string parsing ----
 
-_BRACKET_RE = re.compile(r"\[(\d*)\]$")
+_RANGE_RE = re.compile(r"<([^>]*)>$")
 
 
 def _parse_type_string(s: str) -> tuple[str, list[int | None]]:
-    """Parse ``'u32[][4]'`` into ``('u32', [None, 4])``.
+    """Parse ``'u32<..><4>'`` into ``('u32', [None, 4])``.
 
-    Dimensions are ordered left-to-right (innermost first).
+    Dimensions are ordered left-to-right (innermost first), matching the schema
+    language's right-to-left range evaluation. ``<..>`` is a variable-size list,
+    ``<N>`` a fixed-size list, and ``<..N>`` (max-bound) is not supported.
     """
     dims: list[int | None] = []
     while True:
-        m = _BRACKET_RE.search(s)
+        m = _RANGE_RE.search(s)
         if m is None:
             break
-        dim_str = m.group(1)
-        dims.append(int(dim_str) if dim_str else None)
+        range_str = m.group(1)
+        if range_str == "..":
+            dims.append(None)
+        elif range_str.startswith(".."):
+            raise ValueError(f"Max-bound arrays are not supported: {range_str!r}")
+        elif range_str:
+            dims.append(int(range_str))
+        else:
+            raise ValueError(f"Invalid list range: {range_str!r}")
         s = s[: m.start()]
     dims.reverse()
     return s, dims
@@ -115,76 +158,65 @@ class _SchemaWalker:
                 "name": name,
                 "type": self._format_type(ft),
             }
-            if fld.required:
-                field_dict["required"] = True
+            if not fld.required:
+                field_dict["required"] = False
+            if fld.inline:
+                field_dict["inline"] = True
             fields.append(field_dict)
-        return {"fields": fields}
+        result: dict[str, t.Any] = {"fields": fields}
+        if cls.STRUCT_ID is not None:
+            result["struct_id"] = cls.STRUCT_ID
+        return result
 
-    def _format_type(self, ft: FieldType[t.Any]) -> str:
-        # Built-in singletons
-        if ft is Bool:
-            return "bool"
+    def _format_type(self, ft: t.Any) -> str:
+        adapter = _adapter_of(ft)
+        if adapter is not None:
+            decode_fn = adapter.decode
+            if decode_fn is bool:
+                return "bool"
+            if isinstance(decode_fn, type) and issubclass(decode_fn, IntEnum):
+                self._register_enum(decode_fn, ft.inner)
+                return decode_fn.__name__
+
         if ft is String:
             return "str"
         if isinstance(ft, BytestringType):
             return "bytes"
 
-        # Enum: _FixedAdapterFieldType wrapping an IntEnum
-        if isinstance(ft, _FixedAdapterFieldType):
-            decode_fn = ft.adapter.decode
-            if isinstance(decode_fn, type) and issubclass(decode_fn, IntEnum):
-                inner = ft.inner
-                self._register_enum(decode_fn, inner)
-                return decode_fn.__name__
-
-        # Primitives
-        if ft in _BUILTIN_TO_STR:
-            return _BUILTIN_TO_STR[ft]
+        name = _primitive_name(ft)
+        if name is not None:
+            return name
 
         # Struct reference
         if isinstance(ft, _HashBufferFieldType):
-            cls = ft.hb_type
-            if cls.__name__ not in self.structs:
-                self._pending.append(cls)
-            return cls.__name__
+            if ft.hb_type.__name__ not in self.structs:
+                self._pending.append(ft.hb_type)
+            return ft.hb_type.__name__
 
-        # Fixed-size array
+        # Fixed-size array (also the element type of a counted DataArrayType)
         if isinstance(ft, FixedArrayType):
-            return f"{self._format_type(ft.element_type)}[{ft.count}]"
+            return f"{self._format_type(ft.element_type)}<{ft.count}>"
 
-        # Variable-size arrays
         if isinstance(ft, DataArrayType):
-            elem = self._format_type(ft.element_type)
+            elem = self._format_type(ft.fixed_field_type)
             if ft.count is not None:
-                return f"{elem}[{ft.count}]"
-            return f"{elem}[]"
+                return f"{elem}<{ft.count}>"
+            return f"{elem}<..>"
 
-        if isinstance(ft, BytestringArrayType):
-            is_string = False
-            try:
-                is_string = isinstance(ft.adapter.decode(b""), str)
-            except Exception:
-                pass
-            base = "str" if is_string else "bytes"
+        # Struct, bytes, and string arrays are tables of variable-size elements.
+        if isinstance(ft, TableArrayType):
+            elem = self._format_type(ft.field_type)
             if ft.count is not None:
-                return f"{base}[{ft.count}]"
-            return f"{base}[]"
-
-        if isinstance(ft, BlockArrayType):
-            elem = self._format_type(ft.block_decoder_type)
-            if ft.count is not None:
-                return f"{elem}[{ft.count}]"
-            return f"{elem}[]"
+                return f"{elem}<{ft.count}>"
+            return f"{elem}<..>"
 
         raise TypeError(f"Cannot format field type: {ft!r}")
 
-    def _register_enum(
-        self, enum_cls: type[IntEnum], inner: FixedFieldType[int]
-    ) -> None:
+    def _register_enum(self, enum_cls: type[IntEnum], inner: t.Any) -> None:
         name = enum_cls.__name__
         if name in self.enums:
             return
-        repr_str = _BUILTIN_TO_STR.get(inner, "u8")
+        repr_str = _primitive_name(inner) or "u8"
         self.enums[name] = {
             "repr": repr_str,
             "members": {m.name: m.value for m in enum_cls},
@@ -217,7 +249,7 @@ class Struct:
 
 @dataclass(frozen=True)
 class JsonEnum:
-    repr: FixedFieldType[int]
+    repr: FieldType[int]
     members: dict[str, int]
 
     def decode(self, value: int) -> str:
@@ -227,9 +259,9 @@ class JsonEnum:
         return self.members[value]
 
     @cached_property
-    def field_type(self) -> FixedFieldType[str]:
+    def field_type(self) -> FieldType[str]:
         adapter = AdapterCodec(self.encode, self.decode)
-        return _FixedAdapterFieldType(self.repr, adapter)
+        return AdapterFieldType(self.repr, adapter)
 
 
 @dataclass
@@ -244,9 +276,14 @@ class LoadedSchema:
     def root(self) -> Struct:
         return self.structs[self.root_name]
 
-    def decode_root(self, data: bytes, store: BlockStore) -> Mapping[str, t.Any]:
-        table = TableBlock.decode(data)
-        return self.root.type.block_decoder(store)(table)
+    def decode_root(
+        self, data: bytes, store: ec.BlockStore | FetchFn
+    ) -> Mapping[str, t.Any]:
+        block = ec.Block.decode(data)
+        if not isinstance(block.body, ec.Table):
+            raise ValueError(f"Expected TABLE block, got {type(block.body)}")
+        fetch = store.fetch if isinstance(store, ec.BlockStore) else store
+        return self.root.type.decode(block.body, fetch)
 
 
 def _collect_struct_refs(type_str: str, enum_names: set[str]) -> set[str]:
@@ -344,10 +381,8 @@ def load_schema(data: dict[str, t.Any]) -> LoadedSchema:
         repr_type = _STR_TO_BUILTIN.get(repr_str)
         if repr_type is None:
             raise ValueError(f"Unknown enum repr type: {repr_str!r}")
-        if not isinstance(repr_type, FixedFieldType):
-            raise ValueError(
-                f"Enum repr type must be a fixed field type: {repr_type!r}"
-            )
+        if not isinstance(repr_type, PrimitiveInt):
+            raise ValueError(f"Enum repr type must be an integer type: {repr_type!r}")
         enums[name] = JsonEnum(repr_type, members)
 
     # 2. Topological sort
@@ -364,7 +399,7 @@ def load_schema(data: dict[str, t.Any]) -> LoadedSchema:
         for fdef in sdef["fields"]:
             type_str: str = fdef["type"]
             ft = _build_field_type(type_str, structs, enums)
-            required: bool = fdef.get("required", False)
+            required: bool = fdef.get("required", True)
 
             max_size = fdef.get("max_size")
             if max_size is not None:
@@ -389,9 +424,13 @@ def load_schema(data: dict[str, t.Any]) -> LoadedSchema:
                     name=fdef["name"],
                     type=ft,
                     required=required,
+                    inline=fdef.get("inline", False),
                 )
             )
-        structs[struct_name] = Struct(StructType(struct_fields), field_constraints)
+        structs[struct_name] = Struct(
+            StructType(struct_fields, struct_id=sdef.get("struct_id")),
+            field_constraints,
+        )
 
     return LoadedSchema(root_name=root_name, structs=structs, enums=enums)
 

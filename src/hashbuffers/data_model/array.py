@@ -1,25 +1,20 @@
 import typing as t
-from abc import abstractmethod
-from dataclasses import dataclass
 
+import typing_extensions as tx
+
+from .. import codec as ec
 from ..arrays import (
-    BytestringArray,
-    BytestringTree,
-    DataArray,
-    TableArray,
-    build_bytestring_array,
-    build_bytestring_tree,
+    LinkTree,
+    TreeArray,
     build_data_array,
+    build_data_array_from_buffer,
     build_table_array,
 )
-from ..codec import SIZE_MAX, Block, DataBlock
-from ..codec.table import BlockEntry, TableEntry
-from ..store import BlockStore
-from ..util import align_up, pack_flat_array, unpack_flat_array
-from .adapter import AdapterCodec
-from .common import BlockDecoderType, FieldType, FixedFieldType, resolve_entry_to_block
+from ..util import pack_flat_array, unpack_flat_array
+from .common import FetchFn, FieldType, FixedFieldType, maybe_resolve_outlink
 
 T = t.TypeVar("T")
+E = t.TypeVar("E")
 
 
 class FixedArrayType(FixedFieldType[t.Sequence[T]]):
@@ -31,8 +26,7 @@ class FixedArrayType(FixedFieldType[t.Sequence[T]]):
         self.count = count
         self.stride = element_type.get_stride()
 
-        # DATA block: 4-byte header (t16 block_header + t16 elem_info) + data
-        if not 0 <= (self.count * self.stride) <= (SIZE_MAX - 4):
+        if not 0 <= (self.count * self.stride) <= ec.SIZE_MAX:
             raise ValueError(f"Array size {self.count * self.stride} is too large")
 
     def get_size(self) -> int:
@@ -49,131 +43,105 @@ class FixedArrayType(FixedFieldType[t.Sequence[T]]):
         byte_values = [self.element_type.encode_bytes(v) for v in value]
         return pack_flat_array(byte_values, self.stride)
 
-    def decode_bytes(self, data: bytes) -> t.Sequence[T]:
-        if len(data) != self.get_size():
-            raise ValueError(f"Expected {self.get_size()} bytes, got {len(data)}")
+    def decode_bytes(self, data: tx.Buffer) -> t.Sequence[T]:
+        data_len = len(memoryview(data))
+        if data_len != self.get_size():
+            raise ValueError(f"Expected {self.get_size()} bytes, got {data_len}")
         byte_values = unpack_flat_array(data, self.element_type.get_size(), self.stride)
         return [self.element_type.decode_bytes(v) for v in byte_values]
 
-    def encode(self, value: t.Sequence[T], store: BlockStore) -> TableEntry:
-        encoded = self.encode_bytes(value)
-        data_block = DataBlock.build(encoded, stride=self.stride)
-        return BlockEntry(data_block)
-
-    def _verify_data_block(self, block: DataBlock) -> None:
-        if block.stride != self.stride:
-            raise ValueError(
-                f"DATA block stride {block.stride} does not match "
-                f"expected {self.stride}"
-            )
-
-    def decode(self, entry: TableEntry, store: BlockStore) -> t.Sequence[T]:
-        block = resolve_entry_to_block(entry, store, expected_limit=self.count)
-        if not isinstance(block, DataBlock):
-            raise ValueError(f"Expected DATA block, got {type(block)}")
-        self._verify_data_block(block)
-        data = bytes(block.get_data())
-        return self.decode_bytes(data)
-
 
 class BytestringType(FieldType[bytes]):
-    def encode(self, value: bytes, store: BlockStore) -> TableEntry:
-        block = build_bytestring_tree(value, store)
-        return BlockEntry(block)
+    def encode(self, value: bytes) -> ec.BlockTree:
+        return build_data_array_from_buffer(value, align=1, stride=1)
 
-    def decode(self, entry: TableEntry, store: BlockStore) -> bytes:
-        block = resolve_entry_to_block(entry, store)
-        return BytestringTree(block, store).to_bytes()
+    def decode(self, entry: ec.Array, fetch: FetchFn) -> bytes:
+        tree = LinkTree(entry, fetch, ec.EntryType.DATA1)
+        result = bytearray()
+        for _, leaf in tree.collect_leaves():
+            assert isinstance(leaf, ec.Data)
+            result.extend(leaf.data)
+        return bytes(result)
 
-
-@dataclass(frozen=True)
-class VarArrayType(BlockDecoderType[t.Sequence[T]]):
-    count: int | None
-
-    def check_count(self, actual_count: int) -> None:
-        if self.count is not None and actual_count != self.count:
-            raise ValueError(f"Array expects {self.count} elements, got {actual_count}")
-
-    def decode(self, entry: TableEntry, store: BlockStore) -> t.Sequence[T]:
-        block = resolve_entry_to_block(entry, store)
-        array = self.block_decoder(store)(block)
-        self.check_count(len(array))
-        return array
-
-    def block_decoder(self, store: BlockStore) -> t.Callable[[Block], t.Sequence[T]]:
-        def decode_block(block: Block) -> t.Sequence[T]:
-            array = self.to_array(block, store)
-            self.check_count(len(array))
-            return array
-
-        return decode_block
-
-    @abstractmethod
-    def to_array(self, block: Block, store: BlockStore) -> t.Sequence[T]:
-        raise NotImplementedError
+    def is_outlinkable(self) -> bool:
+        return True
 
 
-class BytestringArrayType(VarArrayType[T]):
-    def __init__(
-        self,
-        count: int | None = None,
-        *,
-        adapter: AdapterCodec[T, bytes] = AdapterCodec.identity(),
-    ) -> None:
-        super().__init__(count)
-        self.adapter = adapter
-
-    def encode(self, value: t.Sequence[T], store: BlockStore) -> TableEntry:
-        self.check_count(len(value))
-        block = build_bytestring_array([self.adapter.encode(v) for v in value], store)
-        return BlockEntry(block)
-
-    def to_array(self, block: Block, store: BlockStore) -> t.Sequence[T]:
-        return BytestringArray(block, store, decode_element=self.adapter.decode)
+def check_count(expected_count: int | None, actual_count: int) -> None:
+    if expected_count is not None and actual_count != expected_count:
+        raise ValueError(f"Array expects {expected_count} elements, got {actual_count}")
 
 
-class DataArrayType(VarArrayType[T]):
-    element_type: FixedFieldType[T]
+class DataArrayType(FieldType[t.Sequence[T]]):
+    def __init__(self, field_type: FixedFieldType[T], count: int | None = None) -> None:
+        self.fixed_field_type = field_type
+        self.count = count
 
-    def __init__(
-        self, element_type: FixedFieldType[T], count: int | None = None
-    ) -> None:
-        super().__init__(count)
-        self.element_type = element_type
+        if count is not None and count * field_type.get_size() <= ec.SIZE_MAX:
+            self.fixed_array_type = FixedArrayType(field_type, count)
+        else:
+            self.fixed_array_type = None
 
-    def encode(self, value: t.Sequence[T], store: BlockStore) -> TableEntry:
-        self.check_count(len(value))
-        byte_values = [self.element_type.encode_bytes(v) for v in value]
-        block = build_data_array(byte_values, self.element_type.get_stride(), store)
-        return BlockEntry(block)
+    def configure(self, entry: ec.Array) -> None:
+        if isinstance(entry, ec.Data):
+            entry.stride = self.fixed_field_type.get_stride()
 
-    def to_array(self, block: Block, store: BlockStore) -> t.Sequence[T]:
-        return DataArray(
-            block,
-            store,
-            self.element_type.get_stride(),
-            decode_element=self.element_type.decode_bytes,
+    def decode(self, entry: ec.Array, fetch: FetchFn) -> t.Sequence[T]:
+        if (
+            isinstance(entry, ec.Data)
+            and entry.stride != self.fixed_field_type.get_stride()
+        ):
+            raise ValueError(
+                f"Expected stride {self.fixed_field_type.get_stride()}, got {entry.stride}"
+            )
+        check_count(self.count, entry.element_count())
+        return TreeArray(
+            entry,
+            fetch,
+            ec.Data.ALIGN_TO_TYPE[self.fixed_field_type.get_alignment()],
+            self.fixed_field_type.decode_bytes,
         )
 
+    def encode(self, value: t.Sequence[T]) -> ec.BlockTree:
+        check_count(self.count, len(value))
+        data = [self.fixed_field_type.encode_bytes(v) for v in value]
+        return build_data_array(data, align=self.fixed_field_type.get_alignment())
 
-class BlockArrayType(VarArrayType[T]):
-    block_decoder_type: BlockDecoderType[T]
+    def as_fixed(self) -> FixedArrayType[T] | None:
+        return self.fixed_array_type
 
-    def __init__(
-        self, block_decoder_type: BlockDecoderType[T], count: int | None = None
-    ) -> None:
-        super().__init__(count)
-        self.block_decoder_type = block_decoder_type
+    def is_outlinkable(self) -> bool:
+        if self.count is None:
+            return True
+        return self.fixed_field_type.get_size() * self.count > ec.Link.SIZE
 
-    def encode(self, value: t.Sequence[T], store: BlockStore) -> TableEntry:
-        self.check_count(len(value))
-        blocks = [self.block_decoder_type.encode(v, store) for v in value]
-        block = build_table_array(blocks, store)
-        return BlockEntry(block)
 
-    def to_array(self, block: Block, store: BlockStore) -> t.Sequence[T]:
-        return TableArray(
-            block,
-            store,
-            decode_element=self.block_decoder_type.block_decoder(store),
-        )
+class TableArrayType(FieldType[t.Sequence[T]]):
+    def __init__(self, field_type: FieldType[T], count: int | None = None) -> None:
+        self.field_type = field_type
+        self.count = count
+
+    def decode(self, entry: ec.Array, fetch: FetchFn) -> t.Sequence[T]:
+        check_count(self.count, entry.element_count())
+        return TreeArray(entry, fetch, ec.EntryType.TABLE, self._decode_fn(fetch))
+
+    def _decode_fn(self, fetch: FetchFn) -> t.Callable[[ec.Slot], T]:
+        def decode(entry: ec.Slot) -> T:
+            array = entry.decode()
+            if array is None:
+                raise ValueError("NULL field in TABLE-array")
+            array = maybe_resolve_outlink(array, fetch)
+            return self.field_type.decode(array, fetch)
+
+        return decode
+
+    def encode(self, value: t.Sequence[T]) -> ec.BlockTree:
+        check_count(self.count, len(value))
+        trees = [self.field_type.encode(v) for v in value]
+        store = ec.BlockStore()
+        for tree in trees:
+            store.update(tree.outlinks)
+        return build_table_array(tree.root for tree in trees).extended_with(store)
+
+    def is_outlinkable(self) -> bool:
+        return True

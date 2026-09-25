@@ -92,7 +92,7 @@ class TestBitLength:
     @pytest.mark.parametrize(
         "value, expected",
         [
-            (0, 1),
+            (0, 0),
             (-1, 1),
             (1, 2),
             (-2, 2),
