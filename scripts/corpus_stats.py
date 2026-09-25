@@ -5,6 +5,15 @@ Encode every unique corpus message both ways, weight stats by sighting count,
 and save a tagged JSON snapshot so later hashbuffers tweaks can be compared
 without keeping both library versions around.
 
+Each snapshot also totals, per TABLE entry type, the bytes that type consumes
+across the corpus: the 2-byte vtable slot, heap payload, and padding up to the
+next item.
+
+INLINE is not emitted by the current encoder. Scalar integer fields whose
+value fits in 13 bits are stored as DATA1 instead. The snapshot sums, for
+those fields, the DATA1 payload and the padding before the next item: that
+is the heap space enabling INLINE would drop.
+
 Run this with the *firmware* venv so trezorlib matches the corpus::
 
     cd trezor-firmware
@@ -23,8 +32,10 @@ import subprocess
 import sys
 import typing as t
 from collections import defaultdict
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
+from enum import IntEnum
 from pathlib import Path
 
 # Load hashbuffers from this checkout, not a possibly stale site-packages copy.
@@ -32,16 +43,201 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from trezorlib import messages, protobuf
 
-from hashbuffers.store import MemoryBlockStore
+from hashbuffers import codec as ec
 from hashbuffers.trezorproto import serialize
+from hashbuffers.util import align_up, bit_length
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_STATS_DIR = REPO_ROOT / "stats"
-DEFAULT_CORPUS_ROOT = (
-    REPO_ROOT.parent / "trezor-firmware" / "tests" / "protobuf_corpus"
-)
+DEFAULT_CORPUS_ROOT = REPO_ROOT.parent / "trezor-firmware" / "tests" / "protobuf_corpus"
 BLE_LIMIT_DEFAULT = 210
 TAG_RE = re.compile(r"^[A-Za-z0-9._+-]+$")
+
+
+@dataclass
+class EntryCost:
+    """Bytes consumed by one table-entry type across walked TABLE blocks."""
+
+    count: int = 0
+    entry: int = 0
+    heap: int = 0
+    padding: int = 0
+    sentinel: int = 0
+
+    @property
+    def total(self) -> int:
+        return self.entry + self.heap + self.padding + self.sentinel
+
+    def add_scaled(self, other: EntryCost, weight: int) -> None:
+        self.count += other.count * weight
+        self.entry += other.entry * weight
+        self.heap += other.heap * weight
+        self.padding += other.padding * weight
+        self.sentinel += other.sentinel * weight
+
+    def as_dict(self) -> dict[str, int]:
+        return {
+            "count": self.count,
+            "entry": self.entry,
+            "heap": self.heap,
+            "padding": self.padding,
+            "sentinel": self.sentinel,
+            "total": self.total,
+        }
+
+
+def _padding_until_next(slots: Sequence[ec.Slot], index: int) -> int:
+    """Alignment gap between this slot's payload and the next slot's payload."""
+    if index + 1 >= len(slots):
+        return 0
+    nxt = slots[index + 1]
+    return align_up(nxt.entry.value, nxt.align) - nxt.entry.value
+
+
+def _account_table(table: ec.Table, acc: dict[str, EntryCost]) -> None:
+    slots = table.slots
+    for i, slot in enumerate(slots):
+        cost = acc[slot.entry.type.name]
+        cost.count += 1
+        cost.entry += 2
+        cost.heap += len(slot.body_bytes)
+        cost.padding += _padding_until_next(slots, i)
+
+        if slot.entry.type is ec.EntryType.TABLE:
+            try:
+                nested = slot.decode()
+            except Exception:
+                continue
+            if isinstance(nested, ec.Table):
+                _account_table(nested, acc)
+
+
+def entry_costs_of(root: bytes, store: ec.BlockStore) -> dict[str, EntryCost]:
+    """Sum per-type table-entry cost over the root and every stored block."""
+    acc: dict[str, EntryCost] = defaultdict(EntryCost)
+
+    def consider(data: bytes) -> None:
+        try:
+            block = ec.Block.decode(data)
+        except Exception:
+            return
+        if isinstance(block.body, ec.Table):
+            _account_table(block.body, acc)
+
+    consider(root)
+    for outlink in store.blocks.values():
+        consider(outlink.block_bytes)
+    return acc
+
+
+@dataclass
+class InlineSaving:
+    """Heap bytes of scalar ints that fit INLINE but are stored as DATA1.
+
+    ``raw`` is the integer payload. ``padding`` is the gap before the next
+    item. Both would disappear if the value lived in the vtable slot.
+    """
+
+    count: int = 0
+    raw: int = 0
+    padding: int = 0
+
+    @property
+    def total(self) -> int:
+        return self.raw + self.padding
+
+    def add_scaled(self, other: InlineSaving, weight: int) -> None:
+        self.count += other.count * weight
+        self.raw += other.raw * weight
+        self.padding += other.padding * weight
+
+    def as_dict(self) -> dict[str, int]:
+        return {
+            "count": self.count,
+            "raw": self.raw,
+            "padding": self.padding,
+            "total": self.total,
+        }
+
+
+def _scalar_int_signed(field: protobuf.Field) -> bool | None:
+    """Signedness of a scalar integer field, or None if it is not one.
+
+    Repeated fields are arrays, so they are not INLINE candidates. Bool and
+    enums are integer-backed (U8 / U16).
+    """
+    if field.repeated:
+        return None
+    if field.proto_type in ("uint32", "uint64", "bool"):
+        return False
+    if field.proto_type in ("sint32", "sint64"):
+        return True
+    py_type = field.py_type
+    if isinstance(py_type, type) and issubclass(py_type, IntEnum):
+        return False
+    return None
+
+
+def _account_inline(
+    msg_type: type[protobuf.MessageType],
+    table: ec.Table,
+    fetch: ec.FetchFn,
+    acc: InlineSaving,
+) -> None:
+    for ftag, field in msg_type.FIELDS.items():
+        index = ftag - 1
+        slot = table.get(index)
+        if slot.is_null():
+            continue
+
+        signed = _scalar_int_signed(field)
+        if signed is not None:
+            if slot.entry.type is not ec.EntryType.DATA1:
+                continue
+            raw = bytes(slot.body_bytes)
+            value = int.from_bytes(raw, "little", signed=signed) if raw else 0
+            if bit_length(value, signed) > ec.VALUE_BITS:
+                continue
+            acc.count += 1
+            acc.raw += len(raw)
+            if index < len(table.slots):
+                acc.padding += _padding_until_next(table.slots, index)
+            continue
+
+        if field.repeated:
+            continue
+        try:
+            array = slot.decode()
+        except Exception:
+            continue
+        if array is None:
+            continue
+        # A one-link LINKS array in a message slot is a pointer to that field's
+        # block. Follow it when the target is a TABLE; a longer LINKS array is
+        # a link tree, not a nested message.
+        if isinstance(array, ec.Links):
+            if len(array) != 1:
+                continue
+            try:
+                array = fetch(array[0].digest).body
+            except Exception:
+                continue
+        if isinstance(array, ec.Table):
+            _account_inline(field.py_type, array, fetch, acc)
+
+
+def inline_savings_of(
+    msg: protobuf.MessageType, root: bytes, store: ec.BlockStore
+) -> InlineSaving:
+    """Bytes a message spends on DATA1 scalars that would fit INLINE."""
+    acc = InlineSaving()
+    try:
+        block = ec.Block.decode(root)
+    except Exception:
+        return acc
+    if isinstance(block.body, ec.Table):
+        _account_inline(type(msg), block.body, store.fetch, acc)
+    return acc
 
 
 @dataclass
@@ -53,6 +249,8 @@ class MsgStat:
     hb_store: int
     hb_blocks: int
     error: str | None = None
+    entry_costs: dict[str, EntryCost] = field(default_factory=dict)
+    inline_saving: InlineSaving = field(default_factory=InlineSaving)
 
     @property
     def loss(self) -> int:
@@ -112,11 +310,7 @@ def resolve_corpus(path: Path | None) -> Path:
         return path
     if not path.is_dir():
         raise SystemExit(f"Corpus path not found: {path}")
-    runs = [
-        p
-        for p in path.iterdir()
-        if p.is_dir() and (p / "messages").is_dir()
-    ]
+    runs = [p for p in path.iterdir() if p.is_dir() and (p / "messages").is_dir()]
     if not runs:
         raise SystemExit(f"No corpus runs with a messages/ directory under {path}")
     return max(runs, key=lambda p: p.name)
@@ -147,15 +341,16 @@ def encode_one(record: dict[str, t.Any]) -> MsgStat:
     try:
         msg = message_from_record(record)
         pb_size = msg.ByteSize()
-        store = MemoryBlockStore()
-        root = serialize(msg, store)
+        root, store = serialize(msg)
         return MsgStat(
             type=type_name,
             count=count,
             pb=pb_size,
             hb=len(root),
-            hb_store=sum(len(b) for b in store.blocks.values()),
-            hb_blocks=len(store),
+            hb_store=sum(len(b.block_bytes) for b in store.blocks.values()),
+            hb_blocks=len(store.blocks),
+            entry_costs=entry_costs_of(root, store),
+            inline_saving=inline_savings_of(msg, root, store),
         )
     except Exception as e:
         return MsgStat(
@@ -169,7 +364,7 @@ def encode_one(record: dict[str, t.Any]) -> MsgStat:
         )
 
 
-def _quantile(sorted_vals: list[float], q: float) -> float:
+def _quantile(sorted_vals: Sequence[float], q: float) -> float:
     if not sorted_vals:
         return 0.0
     if len(sorted_vals) == 1:
@@ -315,6 +510,24 @@ def build_report(
     worst = sorted(ok, key=lambda s: s.loss, reverse=True)[:20]
     hb_wins = [s for s in ok if s.loss < 0]
 
+    unique_costs: dict[str, EntryCost] = defaultdict(EntryCost)
+    weighted_costs: dict[str, EntryCost] = defaultdict(EntryCost)
+    for s in ok:
+        for name, cost in s.entry_costs.items():
+            unique_costs[name].add_scaled(cost, 1)
+            weighted_costs[name].add_scaled(cost, s.count)
+
+    def _costs_json(d: dict[str, EntryCost]) -> dict[str, dict[str, int]]:
+        return {
+            k: v.as_dict() for k, v in sorted(d.items(), key=lambda kv: -kv[1].total)
+        }
+
+    unique_inline = InlineSaving()
+    weighted_inline = InlineSaving()
+    for s in ok:
+        unique_inline.add_scaled(s.inline_saving, 1)
+        weighted_inline.add_scaled(s.inline_saving, s.count)
+
     report = {
         "tag": tag,
         "created": datetime.now().isoformat(timespec="seconds"),
@@ -355,9 +568,15 @@ def build_report(
             "both_over": ble_counts(lambda s: s.pb > limit and s.hb > limit),
             "both_under": ble_counts(lambda s: s.pb <= limit and s.hb <= limit),
         },
-        "by_type": sorted(
-            by_type, key=lambda r: r["loss_weighted"], reverse=True
-        ),
+        "entry_types": {
+            "unique": _costs_json(unique_costs),
+            "weighted": _costs_json(weighted_costs),
+        },
+        "inline_savings": {
+            "unique": unique_inline.as_dict(),
+            "weighted": weighted_inline.as_dict(),
+        },
+        "by_type": sorted(by_type, key=lambda r: r["loss_weighted"], reverse=True),
         "worst_messages": [
             {
                 "type": s.type,
@@ -465,6 +684,43 @@ def print_report(report: dict[str, t.Any], *, top: int) -> None:
         f"  both under            {bu['unique']:>6} unique / {bu['sightings']:>7} sightings"
     )
 
+    et = report.get("entry_types", {}).get("weighted", {})
+    if et:
+        print()
+        print("TABLE ENTRY TYPES  (weighted by sightings)")
+        print(
+            f"  {'type':<8} {'count':>12} {'entry':>12} {'heap':>12} "
+            f"{'padding':>12} {'sentinel':>10} {'total':>12}"
+        )
+        for name, c in et.items():
+            print(
+                f"  {name:<8} {_fmt_int(c['count']):>12} {_fmt_int(c['entry']):>12} "
+                f"{_fmt_int(c['heap']):>12} {_fmt_int(c['padding']):>12} "
+                f"{_fmt_int(c['sentinel']):>10} {_fmt_int(c['total']):>12}"
+            )
+
+    inline = report.get("inline_savings", {}).get("weighted")
+    inline_u = report.get("inline_savings", {}).get("unique")
+    if inline and inline_u:
+        print()
+        print("INLINE SAVINGS  (scalar ints ≤13 bits, stored as DATA1)")
+        print(
+            "  enabling INLINE would drop the payload and the padding before the next item"
+        )
+        print(
+            f"  {'':<10} {'count':>12} {'raw':>12} {'padding':>12} {'would save':>12}"
+        )
+        print(
+            f"  {'unique':<10} {_fmt_int(inline_u['count']):>12} "
+            f"{_fmt_int(inline_u['raw']):>12} {_fmt_int(inline_u['padding']):>12} "
+            f"{_fmt_int(inline_u['total']):>12}"
+        )
+        print(
+            f"  {'weighted':<10} {_fmt_int(inline['count']):>12} "
+            f"{_fmt_int(inline['raw']):>12} {_fmt_int(inline['padding']):>12} "
+            f"{_fmt_int(inline['total']):>12}"
+        )
+
     rows = report["by_type"][:top]
     print()
     print(f"BY TYPE  (top {len(rows)} by weighted size loss)")
@@ -491,26 +747,18 @@ def print_report(report: dict[str, t.Any], *, top: int) -> None:
     if by_avg:
         print()
         print("BY TYPE  (highest avg loss, ≥10 sightings)")
-        print(
-            f"  {'type':<28} {'avg loss':>9} {'ratio':>6} {'sight':>7} {'uniq':>6}"
-        )
+        print(f"  {'type':<28} {'avg loss':>9} {'ratio':>6} {'sight':>7} {'uniq':>6}")
         for r in by_avg:
             print(
                 f"  {r['type']:<28} {_fmt_float(r['avg_loss']):>9} "
                 f"{_fmt_ratio(r['ratio']):>6} {r['sightings']:>7} {r['unique']:>6}"
             )
 
-    ble_types = [
-        r
-        for r in report["by_type"]
-        if r["ble"]["hb_only_over_sightings"]
-    ]
+    ble_types = [r for r in report["by_type"] if r["ble"]["hb_only_over_sightings"]]
     if ble_types:
         print()
         print(f"BLE CROSSINGS  (pb ≤ {limit} < hb), by sightings")
-        print(
-            f"  {'type':<28} {'uniq':>6} {'sight':>7} {'avg pb':>8} {'avg hb':>8}"
-        )
+        print(f"  {'type':<28} {'uniq':>6} {'sight':>7} {'avg pb':>8} {'avg hb':>8}")
         for r in sorted(
             ble_types, key=lambda r: r["ble"]["hb_only_over_sightings"], reverse=True
         )[:15]:
@@ -589,6 +837,47 @@ def print_comparison(old: dict[str, t.Any], new: dict[str, t.Any]) -> None:
         f"({_delta(o_ble, n_ble)} sightings)"
     )
 
+    oet = old.get("entry_types", {}).get("weighted", {})
+    net = new.get("entry_types", {}).get("weighted", {})
+    if oet or net:
+        print()
+        print("TABLE ENTRY TYPES  (weighted total)")
+        names = sorted(
+            set(oet) | set(net),
+            key=lambda n: -int(net.get(n, {}).get("total", 0)),
+        )
+        print(
+            f"  {'type':<8} {'old':>12} {'new':>12} {'Δ total':>12} "
+            f"{'Δ pad':>10} {'Δ sent':>10}"
+        )
+        for name in names:
+            o = oet.get(name, {})
+            n = net.get(name, {})
+            otot = int(o.get("total", 0))
+            ntot = int(n.get("total", 0))
+            print(
+                f"  {name:<8} {_fmt_int(otot):>12} {_fmt_int(ntot):>12} "
+                f"{_fmt_int(ntot - otot):>12} "
+                f"{_fmt_int(int(n.get('padding', 0)) - int(o.get('padding', 0))):>10} "
+                f"{_fmt_int(int(n.get('sentinel', 0)) - int(o.get('sentinel', 0))):>10}"
+            )
+
+    o_in = old.get("inline_savings", {}).get("weighted")
+    n_in = new.get("inline_savings", {}).get("weighted")
+    if o_in or n_in:
+        o_in = o_in or {}
+        n_in = n_in or {}
+        print()
+        print("INLINE SAVINGS  (weighted; bytes DATA1 ints ≤13 bits still spend)")
+        print(f"  {'':<10} {'old':>12} {'new':>12} {'Δ':>12}")
+        for key in ("count", "raw", "padding", "total"):
+            ov = int(o_in.get(key, 0))
+            nv = int(n_in.get(key, 0))
+            print(
+                f"  {key:<10} {_fmt_int(ov):>12} {_fmt_int(nv):>12} "
+                f"{_fmt_int(nv - ov):>12}"
+            )
+
     old_types = {r["type"]: r for r in old["by_type"]}
     new_types = {r["type"]: r for r in new["by_type"]}
     names = sorted(set(old_types) | set(new_types))
@@ -603,9 +892,7 @@ def print_comparison(old: dict[str, t.Any], new: dict[str, t.Any]) -> None:
     worsened = sorted(deltas, key=lambda x: x[0], reverse=True)[:10]
     print()
     print("BY TYPE  (biggest loss improvement = more negative Δ)")
-    print(
-        f"  {'type':<28} {'old loss':>10} {'new loss':>10} {'Δ':>10} {'avg Δ':>8}"
-    )
+    print(f"  {'type':<28} {'old loss':>10} {'new loss':>10} {'Δ':>10} {'avg Δ':>8}")
     shown = False
     for d, name, o, n in improved:
         if d >= 0:
@@ -623,9 +910,7 @@ def print_comparison(old: dict[str, t.Any], new: dict[str, t.Any]) -> None:
     if any(d > 0 for d, _, _, _ in worsened):
         print()
         print("BY TYPE  (regressions)")
-        print(
-            f"  {'type':<28} {'old loss':>10} {'new loss':>10} {'Δ':>10}"
-        )
+        print(f"  {'type':<28} {'old loss':>10} {'new loss':>10} {'Δ':>10}")
         for d, name, o, n in worsened:
             if d <= 0:
                 continue
@@ -671,9 +956,7 @@ def collect_stats(
 
 def _validate_tag(tag: str) -> str:
     if not TAG_RE.match(tag):
-        raise SystemExit(
-            f"Invalid tag {tag!r}: use letters, digits, and ._+- only"
-        )
+        raise SystemExit(f"Invalid tag {tag!r}: use letters, digits, and ._+- only")
     return tag
 
 
@@ -773,9 +1056,7 @@ def main(argv: list[str] | None = None) -> None:
     tag = _validate_tag(args.tag)
     corpus = resolve_corpus(args.corpus)
     print(f"encoding corpus {corpus.name} …", file=sys.stderr)
-    stats = collect_stats(
-        corpus, limit_messages=args.max, progress=not args.quiet
-    )
+    stats = collect_stats(corpus, limit_messages=args.max, progress=not args.quiet)
     report = build_report(stats, tag=tag, corpus=corpus, limit=args.limit)
     out = tag_path(stats_dir, tag)
     save_report(report, out, force=args.force)
