@@ -1,0 +1,515 @@
+#include "hashbuf_read.h"
+
+#include <string.h>
+
+static hashbuf_status hb_validate_links(const uint8_t *data, size_t size,
+                                        size_t min_links) {
+  size_t count;
+  size_t i;
+  uint32_t prev;
+  const hb_link *links;
+
+  if (size % HASHBUF_LINK_SIZE != 0) {
+    return HASHBUF_ERR_BAD_LINKS;
+  }
+  count = size / HASHBUF_LINK_SIZE;
+  if (count < min_links) {
+    return HASHBUF_ERR_BAD_LINKS;
+  }
+  if (!hb_aligned(data, 4)) {
+    return HASHBUF_ERR_BAD_LINKS;
+  }
+  links = (const hb_link *)data;
+  prev = 0;
+  for (i = 0; i < count; i++) {
+    uint32_t limit = links[i].limit;
+    if (limit <= prev) {
+      return HASHBUF_ERR_BAD_LINKS;
+    }
+    prev = limit;
+  }
+  return HASHBUF_OK;
+}
+
+static hashbuf_status hb_validate_table(const uint8_t *data, size_t size,
+                                        unsigned nesting_depth) {
+  const hb_u16 *entries;
+  uint16_t heap_start;
+  size_t count;
+  size_t i;
+  uint16_t prev_value;
+
+  if (size == 0) {
+    return HASHBUF_OK;
+  }
+  if (size < 2 || !hb_aligned(data, 4)) {
+    return HASHBUF_ERR_BAD_TABLE;
+  }
+
+  entries = (const hb_u16 *)data;
+  heap_start = hashbuf_entry_decode(entries[0]).value;
+  if (heap_start == 0 || heap_start > size || (heap_start % 2) != 0) {
+    return HASHBUF_ERR_BAD_TABLE;
+  }
+  count = heap_start / 2;
+  prev_value = 0;
+
+  for (i = 0; i < count; i++) {
+    hashbuf_entry entry = hashbuf_entry_decode(entries[i]);
+    if (!hashbuf_type_is_valid_entry(entry.type)) {
+      return HASHBUF_ERR_BAD_TYPE;
+    }
+    if (entry.value < prev_value || entry.value > size) {
+      return HASHBUF_ERR_BAD_TABLE;
+    }
+    prev_value = entry.value;
+  }
+
+  for (i = 0; i < count; i++) {
+    hashbuf_entry entry = hashbuf_entry_decode(entries[i]);
+    unsigned align = hashbuf_type_align(entry.type);
+    size_t start = hashbuf_align_up(entry.value, align);
+    size_t end =
+        (i + 1 < count) ? hashbuf_entry_decode(entries[i + 1]).value : size;
+    const uint8_t *span;
+    size_t span_size;
+    hashbuf_status status;
+
+    if (start > size || start > end) {
+      return HASHBUF_ERR_BAD_TABLE;
+    }
+    if (entry.type == HASHBUF_TYPE_NULL) {
+      if (start != end) {
+        return HASHBUF_ERR_BAD_TABLE;
+      }
+      continue;
+    }
+
+    span = data + start;
+    span_size = end - start;
+    switch (entry.type) {
+    case HASHBUF_TYPE_DATA1:
+    case HASHBUF_TYPE_DATA2:
+    case HASHBUF_TYPE_DATA4:
+      if (span_size % align != 0) {
+        return HASHBUF_ERR_BAD_TABLE;
+      }
+      break;
+    case HASHBUF_TYPE_TABLE:
+      if (nesting_depth == 0) {
+        return HASHBUF_ERR_NESTING_DEPTH;
+      }
+      status = hb_validate_table(span, span_size, nesting_depth - 1);
+      if (status != HASHBUF_OK) {
+        return status;
+      }
+      break;
+    case HASHBUF_TYPE_LINKS:
+      status = hb_validate_links(span, span_size, 1);
+      if (status != HASHBUF_OK) {
+        return status;
+      }
+      break;
+    default:
+      return HASHBUF_ERR_BAD_TYPE;
+    }
+  }
+  return HASHBUF_OK;
+}
+
+static void hb_table_fill(hashbuf_table *out, const uint8_t *bytes,
+                          uint16_t size, uint8_t nesting_depth,
+                          uint16_t struct_id) {
+  out->type = HASHBUF_TYPE_TABLE;
+  out->size = size;
+  out->nesting_depth = nesting_depth;
+  out->struct_id = struct_id;
+  if (size == 0) {
+    out->entries = NULL;
+    out->entry_count = 0;
+    return;
+  }
+  out->entries = (const hb_u16 *)bytes;
+  out->entry_count =
+      (uint16_t)(hashbuf_entry_decode(out->entries[0]).value / 2);
+}
+
+typedef struct hb_span {
+  hashbuf_entry entry;
+  const uint8_t *data;
+  uint16_t size;
+} hb_span;
+
+static hashbuf_status hb_table_span(const hashbuf_table *table, uint16_t index,
+                                    hb_span *span) {
+  const uint8_t *base;
+  hashbuf_entry entry;
+  size_t start;
+  size_t end;
+
+  if (table == NULL || table->type != HASHBUF_TYPE_TABLE) {
+    return HASHBUF_ERR_BAD_ARGUMENT;
+  }
+  if (index >= table->entry_count) {
+    span->entry.type = HASHBUF_TYPE_NULL;
+    span->entry.value = 0;
+    span->data = NULL;
+    span->size = 0;
+    return HASHBUF_OK;
+  }
+
+  base = (const uint8_t *)table->entries;
+  entry = hashbuf_entry_decode(table->entries[index]);
+  start = hashbuf_align_up(entry.value, hashbuf_type_align(entry.type));
+  end = (index + 1u < table->entry_count)
+            ? hashbuf_entry_decode(table->entries[index + 1u]).value
+            : table->size;
+  if (start > end || end > table->size) {
+    return HASHBUF_ERR_BAD_TABLE;
+  }
+  if (entry.type == HASHBUF_TYPE_NULL && start != end) {
+    return HASHBUF_ERR_BAD_TABLE;
+  }
+
+  span->entry = entry;
+  span->data = base + start;
+  span->size = (uint16_t)(end - start);
+  return HASHBUF_OK;
+}
+
+static void hb_absent(hashbuf_type *type) { *type = HASHBUF_TYPE_NULL; }
+
+hashbuf_status hashbuf_block_open(const void *bytes, size_t len,
+                                  const hashbuf_block **out) {
+  const hashbuf_block *block;
+  hashbuf_entry entry;
+
+  if (out == NULL) {
+    return HASHBUF_ERR_BAD_ARGUMENT;
+  }
+  if (len < HASHBUF_HEADER_SIZE) {
+    return HASHBUF_ERR_TRUNCATED;
+  }
+  if (len > HASHBUF_BLOCK_MAX) {
+    return HASHBUF_ERR_TOO_LARGE;
+  }
+  if (!hb_aligned(bytes, 4)) {
+    return HASHBUF_ERR_BAD_ARGUMENT;
+  }
+
+  block = (const hashbuf_block *)bytes;
+  entry = hashbuf_entry_decode(block->entry);
+  if (!hashbuf_type_is_valid_block(entry.type)) {
+    return HASHBUF_ERR_BAD_TYPE;
+  }
+  if (entry.value > HASHBUF_SIZE_MAX) {
+    return HASHBUF_ERR_BAD_SIZE;
+  }
+  if (len != HASHBUF_HEADER_SIZE + entry.value) {
+    return HASHBUF_ERR_BAD_SIZE;
+  }
+  *out = block;
+  return HASHBUF_OK;
+}
+
+hashbuf_status hashbuf_data_open(const uint8_t *bytes, uint16_t size,
+                                 hashbuf_type type, uint16_t stride,
+                                 hashbuf_data *out) {
+  unsigned align;
+
+  if (out == NULL || !hashbuf_type_is_data(type)) {
+    return HASHBUF_ERR_BAD_ARGUMENT;
+  }
+  align = hashbuf_type_align(type);
+  if (stride == 0 || stride > HASHBUF_SIZE_MAX || stride % align != 0) {
+    return HASHBUF_ERR_BAD_STRIDE;
+  }
+  if (size % stride != 0) {
+    return HASHBUF_ERR_BAD_STRIDE;
+  }
+  if (size > HASHBUF_SIZE_MAX) {
+    return HASHBUF_ERR_BAD_SIZE;
+  }
+  if (size != 0 && !hb_aligned(bytes, align)) {
+    return HASHBUF_ERR_BAD_ARGUMENT;
+  }
+
+  out->type = type;
+  out->data = size == 0 ? NULL : bytes;
+  out->size = size;
+  out->stride = stride;
+  return HASHBUF_OK;
+}
+
+hashbuf_status hashbuf_table_open(const uint8_t *bytes, uint16_t size,
+                                  uint8_t nesting_depth, uint16_t struct_id,
+                                  hashbuf_table *out) {
+  hashbuf_status status;
+
+  if (out == NULL || nesting_depth > HASHBUF_NESTING_DEPTH_MAX) {
+    return HASHBUF_ERR_BAD_ARGUMENT;
+  }
+  if (size > HASHBUF_SIZE_MAX) {
+    return HASHBUF_ERR_BAD_SIZE;
+  }
+  status = hb_validate_table(bytes, size, nesting_depth);
+  if (status != HASHBUF_OK) {
+    return status;
+  }
+  hb_table_fill(out, bytes, size, nesting_depth, struct_id);
+  return HASHBUF_OK;
+}
+
+hashbuf_status hashbuf_links_open(const uint8_t *bytes, uint16_t size,
+                                  hashbuf_type leaf_type, uint8_t descent_depth,
+                                  bool as_block, hashbuf_links *out) {
+  hashbuf_status status;
+  size_t min_links;
+  uint8_t depth_max;
+
+  if (out == NULL) {
+    return HASHBUF_ERR_BAD_ARGUMENT;
+  }
+  if (!hashbuf_type_is_valid_leaf(leaf_type)) {
+    return HASHBUF_ERR_BAD_LEAF_TYPE;
+  }
+  depth_max = as_block ? (uint8_t)(HASHBUF_DESCENT_DEPTH_MAX - 1)
+                       : HASHBUF_DESCENT_DEPTH_MAX;
+  if (descent_depth > depth_max) {
+    return HASHBUF_ERR_BAD_DESCENT_DEPTH;
+  }
+  if (size > HASHBUF_SIZE_MAX) {
+    return HASHBUF_ERR_BAD_SIZE;
+  }
+  min_links = as_block ? 2 : 1;
+  status = hb_validate_links(bytes, size, min_links);
+  if (status != HASHBUF_OK) {
+    return status;
+  }
+
+  out->type = HASHBUF_TYPE_LINKS;
+  out->links = (const hb_link *)bytes;
+  out->link_count = (uint16_t)(size / HASHBUF_LINK_SIZE);
+  out->leaf_type = leaf_type;
+  out->descent_depth = descent_depth;
+  return HASHBUF_OK;
+}
+
+hashbuf_status hashbuf_block_decode_data(const hashbuf_block *block,
+                                         hashbuf_data *out) {
+  hashbuf_entry entry;
+
+  if (block == NULL || out == NULL) {
+    return HASHBUF_ERR_BAD_ARGUMENT;
+  }
+  entry = hashbuf_entry_decode(block->entry);
+  if (!hashbuf_type_is_data(entry.type)) {
+    return HASHBUF_ERR_BAD_TYPE;
+  }
+  if ((block->metadata >> HASHBUF_VALUE_BITS) != 0) {
+    return HASHBUF_ERR_BAD_STRIDE;
+  }
+  return hashbuf_data_open(block->data, entry.value, entry.type,
+                           hashbuf_data_stride(block->metadata), out);
+}
+
+hashbuf_status hashbuf_block_decode_table(const hashbuf_block *block,
+                                          hashbuf_table *out) {
+  hashbuf_entry entry;
+
+  if (block == NULL || out == NULL) {
+    return HASHBUF_ERR_BAD_ARGUMENT;
+  }
+  entry = hashbuf_entry_decode(block->entry);
+  if (entry.type != HASHBUF_TYPE_TABLE) {
+    return HASHBUF_ERR_BAD_TYPE;
+  }
+  if (hashbuf_struct_id_reserved(block->metadata)) {
+    return HASHBUF_ERR_BAD_TABLE;
+  }
+  return hashbuf_table_open(block->data, entry.value, HASHBUF_NESTING_DEPTH_MAX,
+                            block->metadata, out);
+}
+
+hashbuf_status hashbuf_block_decode_links(const hashbuf_block *block,
+                                          hashbuf_links *out) {
+  hashbuf_entry entry;
+  hashbuf_type leaf_type;
+  uint8_t descent;
+
+  if (block == NULL || out == NULL) {
+    return HASHBUF_ERR_BAD_ARGUMENT;
+  }
+  entry = hashbuf_entry_decode(block->entry);
+  if (entry.type != HASHBUF_TYPE_LINKS) {
+    return HASHBUF_ERR_BAD_TYPE;
+  }
+  if ((block->metadata & 0x3ffu) != 0) {
+    return HASHBUF_ERR_BAD_LINKS;
+  }
+  leaf_type = hashbuf_links_leaf_type(block->metadata);
+  descent = hashbuf_links_descent_depth(block->metadata);
+  return hashbuf_links_open(block->data, entry.value, leaf_type, descent, true,
+                            out);
+}
+
+hashbuf_status hashbuf_block_decode(const hashbuf_block *block,
+                                    hashbuf_array *out) {
+  hashbuf_type type;
+
+  if (block == NULL || out == NULL) {
+    return HASHBUF_ERR_BAD_ARGUMENT;
+  }
+  type = hashbuf_block_type(block);
+  switch (type) {
+  case HASHBUF_TYPE_DATA1:
+  case HASHBUF_TYPE_DATA2:
+  case HASHBUF_TYPE_DATA4:
+    return hashbuf_block_decode_data(block, &out->data);
+  case HASHBUF_TYPE_TABLE:
+    return hashbuf_block_decode_table(block, &out->table);
+  case HASHBUF_TYPE_LINKS:
+    return hashbuf_block_decode_links(block, &out->links);
+  default:
+    return HASHBUF_ERR_BAD_TYPE;
+  }
+}
+
+hashbuf_status hashbuf_table_get(const hashbuf_table *table, uint16_t index,
+                                 hashbuf_array *out) {
+  hb_span span;
+  hashbuf_status status;
+  uint8_t nesting_depth;
+
+  if (out == NULL) {
+    return HASHBUF_ERR_BAD_ARGUMENT;
+  }
+  status = hb_table_span(table, index, &span);
+  if (status != HASHBUF_OK) {
+    return status;
+  }
+  /* out may alias table, so keep this before clearing out. */
+  nesting_depth = table->nesting_depth;
+
+  memset(out, 0, sizeof *out);
+  switch (span.entry.type) {
+  case HASHBUF_TYPE_NULL:
+    hb_absent(&out->type);
+    return HASHBUF_OK;
+  case HASHBUF_TYPE_DATA1:
+  case HASHBUF_TYPE_DATA2:
+  case HASHBUF_TYPE_DATA4:
+    out->data.type = span.entry.type;
+    out->data.data = span.data;
+    out->data.size = span.size;
+    out->data.stride = 0;
+    return HASHBUF_OK;
+  case HASHBUF_TYPE_TABLE:
+    if (nesting_depth == 0) {
+      return HASHBUF_ERR_NESTING_DEPTH;
+    }
+    hb_table_fill(&out->table, span.data, span.size,
+                  (uint8_t)(nesting_depth - 1), HASHBUF_STRUCT_ID_UNSPECIFIED);
+    return HASHBUF_OK;
+  case HASHBUF_TYPE_LINKS:
+    if (span.size % HASHBUF_LINK_SIZE != 0) {
+      return HASHBUF_ERR_BAD_LINKS;
+    }
+    out->links.type = HASHBUF_TYPE_LINKS;
+    out->links.links = (const hb_link *)span.data;
+    out->links.link_count = (uint16_t)(span.size / HASHBUF_LINK_SIZE);
+    out->links.leaf_type = HASHBUF_TYPE_NULL;
+    out->links.descent_depth = HASHBUF_DESCENT_DEPTH_MAX;
+    return HASHBUF_OK;
+  default:
+    return HASHBUF_ERR_BAD_TYPE;
+  }
+}
+
+hashbuf_status hashbuf_table_get_data(const hashbuf_table *table,
+                                      uint16_t index, uint16_t stride,
+                                      hashbuf_data *out) {
+  hb_span span;
+  hashbuf_status status;
+
+  if (out == NULL) {
+    return HASHBUF_ERR_BAD_ARGUMENT;
+  }
+  status = hb_table_span(table, index, &span);
+  if (status != HASHBUF_OK) {
+    return status;
+  }
+  if (span.entry.type == HASHBUF_TYPE_NULL) {
+    memset(out, 0, sizeof *out);
+    out->type = HASHBUF_TYPE_NULL;
+    return HASHBUF_OK;
+  }
+  if (!hashbuf_type_is_data(span.entry.type)) {
+    return HASHBUF_ERR_BAD_TYPE;
+  }
+  return hashbuf_data_open(span.data, span.size, span.entry.type, stride, out);
+}
+
+hashbuf_status hashbuf_table_get_table(const hashbuf_table *table,
+                                       uint16_t index, uint16_t struct_id,
+                                       hashbuf_table *out) {
+  hb_span span;
+  hashbuf_status status;
+
+  if (out == NULL) {
+    return HASHBUF_ERR_BAD_ARGUMENT;
+  }
+  status = hb_table_span(table, index, &span);
+  if (status != HASHBUF_OK) {
+    return status;
+  }
+  if (span.entry.type == HASHBUF_TYPE_NULL) {
+    memset(out, 0, sizeof *out);
+    out->type = HASHBUF_TYPE_NULL;
+    return HASHBUF_OK;
+  }
+  if (span.entry.type != HASHBUF_TYPE_TABLE) {
+    return HASHBUF_ERR_BAD_TYPE;
+  }
+  if (table->nesting_depth == 0) {
+    return HASHBUF_ERR_NESTING_DEPTH;
+  }
+  hb_table_fill(out, span.data, span.size, (uint8_t)(table->nesting_depth - 1),
+                struct_id);
+  return HASHBUF_OK;
+}
+
+hashbuf_status hashbuf_table_get_links(const hashbuf_table *table,
+                                       uint16_t index, hashbuf_type leaf_type,
+                                       hashbuf_links *out) {
+  hb_span span;
+  hashbuf_status status;
+
+  if (out == NULL) {
+    return HASHBUF_ERR_BAD_ARGUMENT;
+  }
+  if (!hashbuf_type_is_valid_leaf(leaf_type)) {
+    return HASHBUF_ERR_BAD_LEAF_TYPE;
+  }
+  status = hb_table_span(table, index, &span);
+  if (status != HASHBUF_OK) {
+    return status;
+  }
+  if (span.entry.type == HASHBUF_TYPE_NULL) {
+    memset(out, 0, sizeof *out);
+    out->type = HASHBUF_TYPE_NULL;
+    return HASHBUF_OK;
+  }
+  if (span.entry.type != HASHBUF_TYPE_LINKS) {
+    return HASHBUF_ERR_BAD_TYPE;
+  }
+  if (span.size % HASHBUF_LINK_SIZE != 0 || span.size == 0) {
+    return HASHBUF_ERR_BAD_LINKS;
+  }
+  out->type = HASHBUF_TYPE_LINKS;
+  out->links = (const hb_link *)span.data;
+  out->link_count = (uint16_t)(span.size / HASHBUF_LINK_SIZE);
+  out->leaf_type = leaf_type;
+  out->descent_depth = HASHBUF_DESCENT_DEPTH_MAX;
+  return HASHBUF_OK;
+}
