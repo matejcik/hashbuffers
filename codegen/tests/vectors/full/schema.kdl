@@ -1,0 +1,44 @@
+hashbuffers-schema "0.1"
+
+enum Color u8 {
+    @0 RED
+    @1 GREEN
+    @2 BLUE
+}
+
+enum Status u16 open {
+    @0 OK
+    @1 FAIL
+}
+
+type Digest u8<32>
+type DigestList Digest<..>
+type Words u16<10><..><4>
+
+struct Inner {
+    @0 value u8
+}
+
+struct Full @123 {
+    @0 number u8
+    @1 name string
+    @2 color Color
+    @3 inner Inner
+    @4 maybe u32 optional
+    @5 desc string default="No description"
+    @6 tags string<..> default=empty
+    @7 list u16<10>
+    @8 digest Digest
+    @9 raw u8<..>
+    @10 inner_inline Inner inline
+    @11 map_of_maps map<string,map<string,u64>>
+    reserved 12 14
+    reserved 15 to 17
+    @18 last u8
+}
+
+union Outcome @134 {
+    @0 ok Inner
+    @1 fail u8
+    @2 self Outcome
+}

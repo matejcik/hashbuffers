@@ -1,0 +1,18 @@
+hashbuffers-schema "0.1"
+
+struct Inner {
+    @0 value u8
+}
+
+struct Structs @7 {
+    @0 required u8
+    @1 optional u32 optional
+    @2 defaulted u16 default=5
+    @3 default_string string default="hi"
+    @4 default_bool bool default=#true
+    @5 empty_list u8<..> default=empty
+    @6 inline Inner inline
+    reserved 7 8
+    reserved 9 to 11
+    @12 last u8
+}

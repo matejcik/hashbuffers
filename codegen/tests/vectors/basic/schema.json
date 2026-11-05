@@ -1,0 +1,148 @@
+{
+  "version": "0.1",
+  "enums": {
+    "Color": {
+      "repr": "u8",
+      "open": false,
+      "members": [
+        {
+          "name": "RED",
+          "value": 0
+        },
+        {
+          "name": "GREEN",
+          "value": 1
+        },
+        {
+          "name": "BLUE",
+          "value": 2
+        }
+      ]
+    }
+  },
+  "structs": {
+    "Basic": {
+      "struct_id": 123,
+      "fields": [
+        {
+          "index": 0,
+          "name": "number",
+          "type": "u8",
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 1,
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 2,
+          "name": "color",
+          "type": "Color",
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 3,
+          "name": "inner",
+          "type": "Inner",
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 4,
+          "name": "maybe",
+          "type": "u32",
+          "required": false,
+          "inline": false
+        },
+        {
+          "index": 5,
+          "name": "desc",
+          "type": "string",
+          "required": false,
+          "inline": false,
+          "default": {
+            "string": "No description"
+          }
+        },
+        {
+          "index": 6,
+          "name": "tags",
+          "type": {
+            "kind": "list",
+            "element": "string",
+            "range": {
+              "kind": "variable"
+            }
+          },
+          "required": false,
+          "inline": false,
+          "default": "empty"
+        },
+        {
+          "index": 7,
+          "name": "list",
+          "type": {
+            "kind": "list",
+            "element": "u16",
+            "range": {
+              "kind": "fixed",
+              "value": 10
+            }
+          },
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 8,
+          "name": "digest",
+          "type": {
+            "kind": "list",
+            "element": "u8",
+            "range": {
+              "kind": "fixed",
+              "value": 32
+            }
+          },
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 9,
+          "name": "raw",
+          "type": {
+            "kind": "list",
+            "element": "u8",
+            "range": {
+              "kind": "variable"
+            }
+          },
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 10,
+          "name": "inner_inline",
+          "type": "Inner",
+          "required": true,
+          "inline": true
+        }
+      ]
+    },
+    "Inner": {
+      "fields": [
+        {
+          "index": 0,
+          "name": "value",
+          "type": "u8",
+          "required": true,
+          "inline": false
+        }
+      ]
+    }
+  }
+}

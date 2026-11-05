@@ -1,0 +1,81 @@
+{
+  "version": "0.1",
+  "structs": {
+    "ByteArrays": {
+      "fields": [
+        {
+          "index": 0,
+          "name": "scalar",
+          "type": "u8",
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 1,
+          "name": "bytes",
+          "type": {
+            "kind": "list",
+            "element": "u8",
+            "range": {
+              "kind": "variable"
+            }
+          },
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 2,
+          "name": "fixed",
+          "type": {
+            "kind": "list",
+            "element": "u8",
+            "range": {
+              "kind": "fixed",
+              "value": 4
+            }
+          },
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 3,
+          "name": "nested",
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "list",
+              "element": "u8",
+              "range": {
+                "kind": "variable"
+              }
+            },
+            "range": {
+              "kind": "variable"
+            }
+          },
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 4,
+          "name": "nested_int",
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "list",
+              "element": "i8",
+              "range": {
+                "kind": "variable"
+              }
+            },
+            "range": {
+              "kind": "variable"
+            }
+          },
+          "required": true,
+          "inline": false
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,9 @@
+hashbuffers-schema "0.1"
+
+struct ByteArrays {
+    @0 scalar u8
+    @1 bytes u8<..>
+    @2 fixed u8<4>
+    @3 nested u8<..><..>
+    @4 nested_int i8<..><..>
+}

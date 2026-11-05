@@ -1,0 +1,12 @@
+hashbuffers-schema "0.1"
+
+struct Strings {
+    @0 fixed utf8<100>
+    @1 maxed utf8<..100>
+    @2 variable utf8<..>
+    @3 plain string
+    @4 bytes u8<..>
+    @5 strings string<..64>
+    @6 nested utf8<..><..64>
+    @7 list u16<10>
+}

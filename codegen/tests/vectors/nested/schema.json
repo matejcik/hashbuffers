@@ -1,0 +1,57 @@
+{
+  "version": "0.1",
+  "structs": {
+    "Nested": {
+      "fields": [
+        {
+          "index": 0,
+          "name": "words",
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "list",
+              "element": {
+                "kind": "list",
+                "element": "u16",
+                "range": {
+                  "kind": "fixed",
+                  "value": 10
+                }
+              },
+              "range": {
+                "kind": "variable"
+              }
+            },
+            "range": {
+              "kind": "fixed",
+              "value": 4
+            }
+          },
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 1,
+          "name": "matrix",
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "list",
+              "element": "u8",
+              "range": {
+                "kind": "fixed",
+                "value": 4
+              }
+            },
+            "range": {
+              "kind": "fixed",
+              "value": 4
+            }
+          },
+          "required": true,
+          "inline": false
+        }
+      ]
+    }
+  }
+}

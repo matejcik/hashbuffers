@@ -1,0 +1,100 @@
+{
+  "version": "0.1",
+  "structs": {
+    "Inner": {
+      "fields": [
+        {
+          "index": 0,
+          "name": "value",
+          "type": "u8",
+          "required": true,
+          "inline": false
+        }
+      ]
+    },
+    "Structs": {
+      "struct_id": 7,
+      "fields": [
+        {
+          "index": 0,
+          "name": "required",
+          "type": "u8",
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 1,
+          "name": "optional",
+          "type": "u32",
+          "required": false,
+          "inline": false
+        },
+        {
+          "index": 2,
+          "name": "defaulted",
+          "type": "u16",
+          "required": false,
+          "inline": false,
+          "default": {
+            "integer": 5
+          }
+        },
+        {
+          "index": 3,
+          "name": "default_string",
+          "type": "string",
+          "required": false,
+          "inline": false,
+          "default": {
+            "string": "hi"
+          }
+        },
+        {
+          "index": 4,
+          "name": "default_bool",
+          "type": "bool",
+          "required": false,
+          "inline": false,
+          "default": {
+            "bool": true
+          }
+        },
+        {
+          "index": 5,
+          "name": "empty_list",
+          "type": {
+            "kind": "list",
+            "element": "u8",
+            "range": {
+              "kind": "variable"
+            }
+          },
+          "required": false,
+          "inline": false,
+          "default": "empty"
+        },
+        {
+          "index": 6,
+          "name": "inline",
+          "type": "Inner",
+          "required": true,
+          "inline": true
+        },
+        {
+          "index": 12,
+          "name": "last",
+          "type": "u8",
+          "required": true,
+          "inline": false
+        }
+      ],
+      "reserved": [
+        7,
+        8,
+        9,
+        10,
+        11
+      ]
+    }
+  }
+}

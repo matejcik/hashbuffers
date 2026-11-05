@@ -1,0 +1,18 @@
+hashbuffers-schema "0.1"
+
+enum Color u8 {
+    @0 RED
+    @1 GREEN
+    @2 BLUE
+}
+
+enum Status u16 open {
+    @0 OK
+    @1 FAIL
+}
+
+struct Enums {
+    @0 color Color
+    @1 status Status
+    @2 flag bool
+}

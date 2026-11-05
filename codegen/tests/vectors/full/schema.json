@@ -1,0 +1,213 @@
+{
+  "version": "0.1",
+  "enums": {
+    "Color": {
+      "repr": "u8",
+      "open": false,
+      "members": [
+        {
+          "name": "RED",
+          "value": 0
+        },
+        {
+          "name": "GREEN",
+          "value": 1
+        },
+        {
+          "name": "BLUE",
+          "value": 2
+        }
+      ]
+    },
+    "Status": {
+      "repr": "u16",
+      "open": true,
+      "members": [
+        {
+          "name": "OK",
+          "value": 0
+        },
+        {
+          "name": "FAIL",
+          "value": 1
+        }
+      ]
+    }
+  },
+  "structs": {
+    "Full": {
+      "struct_id": 123,
+      "fields": [
+        {
+          "index": 0,
+          "name": "number",
+          "type": "u8",
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 1,
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 2,
+          "name": "color",
+          "type": "Color",
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 3,
+          "name": "inner",
+          "type": "Inner",
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 4,
+          "name": "maybe",
+          "type": "u32",
+          "required": false,
+          "inline": false
+        },
+        {
+          "index": 5,
+          "name": "desc",
+          "type": "string",
+          "required": false,
+          "inline": false,
+          "default": {
+            "string": "No description"
+          }
+        },
+        {
+          "index": 6,
+          "name": "tags",
+          "type": {
+            "kind": "list",
+            "element": "string",
+            "range": {
+              "kind": "variable"
+            }
+          },
+          "required": false,
+          "inline": false,
+          "default": "empty"
+        },
+        {
+          "index": 7,
+          "name": "list",
+          "type": {
+            "kind": "list",
+            "element": "u16",
+            "range": {
+              "kind": "fixed",
+              "value": 10
+            }
+          },
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 8,
+          "name": "digest",
+          "type": {
+            "kind": "list",
+            "element": "u8",
+            "range": {
+              "kind": "fixed",
+              "value": 32
+            }
+          },
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 9,
+          "name": "raw",
+          "type": {
+            "kind": "list",
+            "element": "u8",
+            "range": {
+              "kind": "variable"
+            }
+          },
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 10,
+          "name": "inner_inline",
+          "type": "Inner",
+          "required": true,
+          "inline": true
+        },
+        {
+          "index": 11,
+          "name": "map_of_maps",
+          "type": {
+            "kind": "map",
+            "key": "string",
+            "value": {
+              "kind": "map",
+              "key": "string",
+              "value": "u64"
+            }
+          },
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 18,
+          "name": "last",
+          "type": "u8",
+          "required": true,
+          "inline": false
+        }
+      ],
+      "reserved": [
+        12,
+        14,
+        15,
+        16,
+        17
+      ]
+    },
+    "Inner": {
+      "fields": [
+        {
+          "index": 0,
+          "name": "value",
+          "type": "u8",
+          "required": true,
+          "inline": false
+        }
+      ]
+    }
+  },
+  "unions": {
+    "Outcome": {
+      "struct_id": 134,
+      "variants": [
+        {
+          "index": 0,
+          "name": "ok",
+          "type": "Inner"
+        },
+        {
+          "index": 1,
+          "name": "fail",
+          "type": "u8"
+        },
+        {
+          "index": 2,
+          "name": "self",
+          "type": "Outcome"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,13 @@
+hashbuffers-schema "0.1"
+
+type Digest u8<32>
+type Alias Digest
+type AliasOfAlias Alias
+type Words u16<10>
+
+struct Aliases {
+    @0 digest Digest
+    @1 alias Alias
+    @2 alias_of_alias AliasOfAlias
+    @3 words Words
+}

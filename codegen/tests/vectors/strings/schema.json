@@ -1,0 +1,104 @@
+{
+  "version": "0.1",
+  "structs": {
+    "Strings": {
+      "fields": [
+        {
+          "index": 0,
+          "name": "fixed",
+          "type": {
+            "kind": "utf8",
+            "range": {
+              "kind": "fixed",
+              "value": 100
+            }
+          },
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 1,
+          "name": "maxed",
+          "type": {
+            "kind": "utf8",
+            "range": {
+              "kind": "max",
+              "value": 100
+            }
+          },
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 2,
+          "name": "variable",
+          "type": "utf8",
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 3,
+          "name": "plain",
+          "type": "string",
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 4,
+          "name": "bytes",
+          "type": {
+            "kind": "list",
+            "element": "u8",
+            "range": {
+              "kind": "variable"
+            }
+          },
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 5,
+          "name": "strings",
+          "type": {
+            "kind": "list",
+            "element": "string",
+            "range": {
+              "kind": "max",
+              "value": 64
+            }
+          },
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 6,
+          "name": "nested",
+          "type": {
+            "kind": "list",
+            "element": "utf8",
+            "range": {
+              "kind": "max",
+              "value": 64
+            }
+          },
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 7,
+          "name": "list",
+          "type": {
+            "kind": "list",
+            "element": "u16",
+            "range": {
+              "kind": "fixed",
+              "value": 10
+            }
+          },
+          "required": true,
+          "inline": false
+        }
+      ]
+    }
+  }
+}

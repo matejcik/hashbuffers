@@ -1,0 +1,64 @@
+{
+  "version": "0.1",
+  "enums": {
+    "Color": {
+      "repr": "u8",
+      "open": false,
+      "members": [
+        {
+          "name": "RED",
+          "value": 0
+        },
+        {
+          "name": "GREEN",
+          "value": 1
+        },
+        {
+          "name": "BLUE",
+          "value": 2
+        }
+      ]
+    },
+    "Status": {
+      "repr": "u16",
+      "open": true,
+      "members": [
+        {
+          "name": "OK",
+          "value": 0
+        },
+        {
+          "name": "FAIL",
+          "value": 1
+        }
+      ]
+    }
+  },
+  "structs": {
+    "Enums": {
+      "fields": [
+        {
+          "index": 0,
+          "name": "color",
+          "type": "Color",
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 1,
+          "name": "status",
+          "type": "Status",
+          "required": true,
+          "inline": false
+        },
+        {
+          "index": 2,
+          "name": "flag",
+          "type": "bool",
+          "required": true,
+          "inline": false
+        }
+      ]
+    }
+  }
+}

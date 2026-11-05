@@ -1,0 +1,27 @@
+hashbuffers-schema "0.1"
+
+enum Color u8 {
+    @0 RED
+    @1 GREEN
+    @2 BLUE
+}
+
+type Digest u8<32>
+
+struct Inner {
+    @0 value u8
+}
+
+struct Basic @123 {
+    @0 number u8
+    @1 name string
+    @2 color Color
+    @3 inner Inner
+    @4 maybe u32 optional
+    @5 desc string default="No description"
+    @6 tags string<..> default=empty
+    @7 list u16<10>
+    @8 digest Digest
+    @9 raw u8<..>
+    @10 inner_inline Inner inline
+}

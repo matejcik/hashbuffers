@@ -1,0 +1,19 @@
+[package]
+name = "hashbuffers-build"
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+description = "Code generator for the hashbuffers wire format: KDL schema or JSON IR -> Rust, Python, JSON"
+
+[lib]
+name = "hashbuffers_build"
+path = "src/lib.rs"
+
+[[bin]]
+name = "hashbuffers-codegen"
+path = "src/bin/hashbuffers-codegen.rs"
+
+[dependencies]
+kdl = "6.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

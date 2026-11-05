@@ -1,0 +1,6 @@
+hashbuffers-schema "0.1"
+
+struct Nested {
+    @0 words u16<10><..><4>
+    @1 matrix u8<4><4>
+}

@@ -1,0 +1,8 @@
+hashbuffers-schema "0.1"
+
+struct Maps {
+    @0 by_name map<string,u64>
+    @1 by_id map<u32,u8>
+    @2 nested map<string,map<string,u8>>
+    @3 keys map<bool,u8>
+}

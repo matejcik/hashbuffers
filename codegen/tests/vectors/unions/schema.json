@@ -1,0 +1,38 @@
+{
+  "version": "0.1",
+  "structs": {
+    "Inner": {
+      "fields": [
+        {
+          "index": 0,
+          "name": "value",
+          "type": "u8",
+          "required": true,
+          "inline": false
+        }
+      ]
+    }
+  },
+  "unions": {
+    "Outcome": {
+      "struct_id": 134,
+      "variants": [
+        {
+          "index": 0,
+          "name": "ok",
+          "type": "Inner"
+        },
+        {
+          "index": 1,
+          "name": "fail",
+          "type": "u8"
+        },
+        {
+          "index": 2,
+          "name": "self",
+          "type": "Outcome"
+        }
+      ]
+    }
+  }
+}
