@@ -1,10 +1,11 @@
 # Spec Update Checklist
 
-When `wire-format.md` is modified, use this checklist to propagate changes through the codebase.
+When `wire-format-codec.md` or `wire-format-schema.md` is modified, use this checklist
+to propagate changes through the codebase.
 
 ## 1. Understand the change
 
-- [ ] Identify which spec sections changed (diff `wire-format.md`)
+- [ ] Identify which spec sections changed (diff the modified spec file)
 - [ ] Classify the change: new feature, behavioral change, constraint change, clarification-only
 - [ ] If clarification-only with no behavioral impact, skip to step 6
 
@@ -12,32 +13,32 @@ When `wire-format.md` is modified, use this checklist to propagate changes throu
 
 Changes to block encoding, headers, tagged values, links, or validation rules.
 
-- [ ] `Tagged16` — tag bit layout, parameter/number field sizes
-- [ ] `BlockType` enum — block type codes (TABLE, DATA, LINKS; 0b10 reserved)
-- [ ] `VTableEntryType` enum — entry type codes (NULL, INLINE, SPAN2, SPAN4, BLOCK, LINK, SPAN1)
-- [ ] `VTableEntry` — vtable entry encoding/decoding
+- [ ] `Entry` / `EntryType` — 3-bit type + 13-bit value, reserved `0b011`/`0b111`
+- [ ] `BlockHeader` — entry plus type-specific 16-bit metadata
 - [ ] `Link` — digest size, limit field size (currently 36 bytes: 32 + 4)
+- [ ] `Slot` / `Array` — TABLE entry encoding and offsets
 - [ ] `TableBlock` / `DataBlock` / `LinksBlock` — block structure, validation
 - [ ] `Block.validate()` methods — alignment, size, and structural constraints
-- [ ] `Reader` / `Writer` — low-level read/write primitives
+- [ ] `Reader` / `check_bounds` — low-level read primitives
 
-Also check: `src/hashbuffers/util.py` — padding and alignment helpers.
+Also check: `src/hashbuffers/util.py` — `align_up`, `chunk_even_sized`,
+`pack_flat_array`/`unpack_flat_array`.
 
 ## 3. Update fitting and array logic
 
 Changes to how values are placed in blocks, or how arrays/link trees work.
 
-### Fitting (`src/hashbuffers/fitting.py`)
-- [ ] `SpanEntry` — alignment 1/2/4, length from next offset
-- [ ] `BlockEntry` / `LinkEntry` — sub-block and link placement
-- [ ] `Table.fit_table()` — packing algorithm, max block size (currently 8 KiB)
+### Fitting (`src/hashbuffers/codec.py`)
+- [ ] `fit_struct()` — member outlinking, nesting depth, largest-first ordering
+- [ ] `fit_table()` — table-array packing, max block size (currently 8 KiB)
+- [ ] `_outlink_mandatory()` / `_outlink_pointer()` — mandatory outlinks and depth
 - [ ] Alignment scoring and entry ordering
 
 ### Arrays (`src/hashbuffers/arrays.py`)
-- [ ] `LinkTree` — link tree navigation, binary search
-- [ ] `build_data_array()` / `build_bytestring_array()` / `build_table_array()` — array construction
-- [ ] `build_bytestring_tree()` — link tree construction
-- [ ] `DataArray` / `BytestringArray` / `TableArray` / `BytestringTree` — array readers
+- [ ] `LinkTree` — link tree navigation, binary search, depth and leaf-type checks
+- [ ] `build_data_array()` / `build_data_array_from_buffer()` / `build_table_array()` — array construction
+- [ ] `linktree_reduce()` — link tree construction
+- [ ] `TreeArray` — array reader
 - [ ] Limit encoding (cumulative vs individual)
 
 ## 4. Update data model and schema layers
@@ -45,22 +46,32 @@ Changes to how values are placed in blocks, or how arrays/link trees work.
 Changes to type system, struct encoding, or schema semantics.
 
 ### Data model (`src/hashbuffers/data_model/`)
-- [ ] `abc.py` — `FieldType`, `FixedFieldType`, `BlockDecoderType` interfaces
-- [ ] `primitive.py` — integer/float types and their sizes
-- [ ] `struct.py` — `StructType`, `LazyStructMapping`, field indexing
-- [ ] `array.py` — `FixedArrayType`, `DataArrayType`, `BytestringType`, `BytestringArrayType`, `BlockArrayType`
+- [ ] `common.py` — `FieldType`, `FixedFieldType`, `FetchFn`, outlink helpers
+- [ ] `primitive.py` — compact integers, floats, and their sizes
+- [ ] `struct.py` — `StructType`, `LazyStructMapping`, `LazyLink`, field indexing
+- [ ] `array.py` — `FixedArrayType`, `DataArrayType`, `BytestringType`, `TableArrayType`
 - [ ] `adapter.py` — type adapters (Bool, String, Enum conversions)
 
 ### Schema DSL (`src/hashbuffers/schema.py`)
 - [ ] `Field` descriptor, `HashBuffer` base class
-- [ ] `Struct` decorator, `Array`, `Bytes`, `String`, `Bool`, `EnumType`
+- [ ] `Array`, `Bytes`, `String`, `Bool`, `EnumType`
 - [ ] `encode()` / decode logic
 
 ### Schema JSON (`src/hashbuffers/schema_json.py`)
 - [ ] `dump_schema()` / `load_schema()` — if schema serialization format changed
 
-### Block store (`src/hashbuffers/store.py`)
-- [ ] `BlockStore` — hashing algorithm, HMAC key handling, verification
+### Codegen (`codegen/`)
+- [ ] `src/ir.rs` — the resolved AST every backend consumes
+- [ ] `src/wire.rs` — the compact JSON IR and `resolve`/`to_wire`
+- [ ] `src/kdl.rs` — KDL dialect parsing
+- [ ] `src/check.rs` — static checks the spec requires
+- [ ] `src/layout.rs` — fixed size, alignment, `DATA` element, nesting depth
+- [ ] `src/emit/rust.rs`, `src/emit/python.rs`, `src/emit/json.rs` — one per target
+- [ ] `tests/codegen.rs` — the spec-example and example-schema conformance tests
+
+### Block store (`src/hashbuffers/codec.py`)
+- [ ] `BlockStore` / `OutlinkedBlock` — block lookup and digest handling
+      (`fetch` currently does not verify digests; see `KNOWN_ISSUES.md` § 2)
 
 ## 5. Update tests
 
@@ -70,18 +81,20 @@ Map spec changes to test files:
 
 | Spec area | Test files |
 |---|---|
-| Block encoding/structure | `tests/test_block_base.py`, `tests/test_table_block.py`, `tests/test_data_block.py`, `tests/test_links_block.py` |
-| Primitives | `tests/test_primitives.py`, `tests/data_model/test_primitive.py` |
-| Alignment / padding | `tests/test_util.py`, `tests/test_fitting.py` |
-| Table fitting | `tests/test_fitting.py` |
-| Block store / hashing | `tests/test_store.py` |
-| Arrays (building) | `tests/arrays/test_build.py` |
-| Arrays (reading) | `tests/arrays/test_data_array.py`, `tests/arrays/test_bytestring_array.py`, `tests/arrays/test_table_array.py` |
-| Link trees | `tests/arrays/test_linktree.py`, `tests/arrays/test_linktree_reduce.py`, `tests/arrays/test_bytestring_tree.py` |
+| Block encoding/structure | `tests/codec/test_block.py`, `tests/codec/test_table.py`, `tests/codec/test_slots.py`, `tests/codec/test_data.py`, `tests/codec/test_links.py` |
+| Block metadata | `tests/codec/test_metadata.py` |
+| Primitives | `tests/codec/test_primitives.py`, `tests/data_model/test_primitive.py` |
+| Alignment / padding | `tests/test_util.py`, `tests/codec/test_fitting.py` |
+| Table fitting | `tests/codec/test_fitting.py` |
+| Block store / hashing | `tests/codec/test_store.py` |
+| Arrays (building) | `tests/arrays/test_build.py`, `tests/arrays/test_helpers.py`, `tests/arrays/test_linktree_reduce.py` |
+| Arrays (reading) | `tests/arrays/test_tree_array.py`, `tests/arrays/test_bytestring_array.py`, `tests/arrays/test_table_array.py` |
+| Link trees | `tests/arrays/test_linktree.py`, `tests/arrays/test_linktree_reduce.py` |
 | Data model types | `tests/data_model/test_*.py` |
 | Schema DSL | `tests/schema/test_*.py` |
 | Schema JSON | `tests/test_schema_json.py` |
 | Trezor bridge | `tests/test_trezorproto.py` |
+| Inspector / CLI | `tests/test_inspector.py`, `tests/test_main.py` |
 
 ### Update tests
 
@@ -98,7 +111,7 @@ uv run python vectors_json/generate_vectors.py
 ```
 
 - [ ] Update `vectors_json/generate_vectors.py` if vector generation logic needs changes
-- [ ] Regenerate `vectors_json/positive.json` and `vectors_json/negative.json`
+- [ ] Regenerate `vectors_json/positive.json`, `negative.json`, and `link-dag-bomb.json`
 - [ ] Verify vectors pass: `uv run pytest tests/test_vectors_json.py -v`
 
 ## 6. Verify everything
@@ -123,7 +136,9 @@ make coverage
 ## 7. Update supporting docs
 
 - [ ] `explained.md` — if the high-level explanation needs updating
+- [ ] `inspector.md` — if inspector output or options changed
 - [ ] `CLAUDE.md` — if build/test instructions changed
+- [ ] `.claude/CODEBASE_MAP.md` — if modules, tests, or navigation changed
 - [ ] `README.md` — if project overview needs updating
 
 ## Quick reference: commands
@@ -136,7 +151,7 @@ make style
 uv run pytest tests/ -v
 
 # Specific test file
-uv run pytest tests/test_fitting.py -v
+uv run pytest tests/codec/test_fitting.py -v
 
 # Regenerate test vectors
 uv run python vectors_json/generate_vectors.py

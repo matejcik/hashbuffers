@@ -1,6 +1,8 @@
 # Project: Hashbuffers Wire Format
 
-Refer to [wire-format.md](wire-format.md) for the specification. That specification is the source of truth for the project.
+Refer to [wire-format-codec.md](wire-format-codec.md) for the wire format and
+[wire-format-schema.md](wire-format-schema.md) for the schema language. Those
+specifications are the source of truth for the project.
 Generally, code SHOULD be updated to match the spec, NOT vice versa.
 
 ## Build & Test
@@ -25,10 +27,10 @@ See [inspector.md](inspector.md) for full docs. Quick usage:
 
 ```bash
 # Inspect a hex-encoded block
-uv run hashbuffers 060001002a20
+uv run hashbuffers 0320ffff02802a
 
 # JSON output
-uv run hashbuffers --json 060001002a20
+uv run hashbuffers --json 0320ffff02802a
 
 # Extract and inspect a test vector
 jq -r '.[] | select(.name == "nested_struct") | .store[.root_digest]' vectors_json/positive.json \
@@ -58,17 +60,11 @@ The module → test mapping:
 
 | Source module | Dedicated tests |
 |---|---|
-| `codec/base.py` | `tests/test_block_base.py` |
-| `codec/table.py` | `tests/test_table_block.py`, `tests/test_slots_block.py` |
-| `codec/data.py` | `tests/test_data_block.py` |
-| `codec/links.py` | `tests/test_links_block.py` |
-| `codec/io.py` | (covered transitively by other codec tests) |
-| `data_model/*` | `tests/data_model/` |
+| `codec.py` | `tests/codec/` |
 | `arrays.py` | `tests/arrays/` |
-| `fitting.py` | `tests/test_fitting.py` |
-| `schema.py` | `tests/schema/`, `tests/test_schema_coverage.py` |
+| `data_model/*` | `tests/data_model/` |
+| `schema.py` | `tests/schema/` |
 | `schema_json.py` | `tests/test_schema_json.py` |
-| `store.py` | `tests/test_store.py` |
 | `inspector.py` | `tests/test_inspector.py` |
 | `__main__.py` | `tests/test_main.py` |
 | `trezorproto.py` | `tests/test_trezorproto.py` |
