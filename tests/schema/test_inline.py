@@ -26,13 +26,6 @@ def test_inline_field_rejects_outlink():
         decode(InlineName, table)
 
 
-@pytest.mark.xfail(
-    reason=(
-        "inline=True is only enforced on decode. encode() outlinks an oversized "
-        "inline member instead of failing, emitting bytes its own decoder rejects."
-    ),
-    strict=True,
-)
 def test_inline_member_must_not_be_outlinked_on_encode():
     """wire-format-schema.md § Inlining, § Fitting step 2.
 

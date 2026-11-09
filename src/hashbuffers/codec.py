@@ -363,10 +363,21 @@ class Data(Array[memoryview]):
 
 
 @dataclass
+class InlineArray:
+    """Helper wrapper that indicates a non-outlinkable array to the fitting algorithm."""
+
+    array: Array
+
+    def get_nesting_depth(self) -> int:
+        return self.array.get_nesting_depth()
+
+
+@dataclass
 class Slot:
     entry: Entry
     body_bytes: memoryview
     depth: int
+    _is_outlinkable: bool = True
 
     def __len__(self) -> int:
         return len(self.body_bytes)
@@ -379,7 +390,7 @@ class Slot:
         return self.entry.type is EntryType.NULL
 
     def is_outlinkable(self) -> bool:
-        return len(self) > Link.SIZE
+        return self._is_outlinkable and len(self) > Link.SIZE
 
     def decode(self) -> Array | None:
         if self.entry.type is EntryType.NULL:
@@ -393,14 +404,20 @@ class Slot:
         return cls(entry=Entry(EntryType.NULL, 0), body_bytes=memoryview(b""), depth=0)
 
     @classmethod
-    def new(cls, array: Array | None) -> t.Self:
+    def new(cls, array: Array | InlineArray | None) -> t.Self:
         if array is None:
             return cls.null()
+        if isinstance(array, InlineArray):
+            array = array.array
+            is_outlinkable = False
+        else:
+            is_outlinkable = True
         entry = Entry(array.entry_type(), array.byte_size())
         return cls(
             entry=entry,
             body_bytes=memoryview(array.encode()),
             depth=array.get_nesting_depth(),
+            _is_outlinkable=is_outlinkable,
         )
 
 
@@ -791,11 +808,11 @@ def leaf_type_of(array: Array) -> EntryType:
 
 
 def _outlink_mandatory(
-    elems: list[Array | None] | list[Array],
+    elems: list[Array | InlineArray | None] | list[Array],
     store: BlockStore,
 ) -> None:
     for i, elem in enumerate(elems):
-        if elem is None:
+        if not isinstance(elem, Array):
             continue
         if elem.get_nesting_depth() >= NESTING_DEPTH_MAX:
             # the element is nested too deep: outlink it
@@ -825,7 +842,7 @@ def _table_depth(slots: t.Sequence[Slot]) -> int:
     )
 
 
-def fit_struct(elems: list[Array | None]) -> BlockTree:
+def fit_struct(elems: list[Array | InlineArray | None]) -> BlockTree:
     store: BlockStore = BlockStore()
 
     # step 1: mandatory outlink deeply nested TABLEs
@@ -845,7 +862,7 @@ def fit_struct(elems: list[Array | None]) -> BlockTree:
             raise ValueError("Cannot fit table entries in block")
         idx = outlinkable.pop()
         member = elems[idx]
-        assert member is not None
+        assert isinstance(member, Array)
         slots[idx] = Slot.new(_outlink_pointer(member, store))
 
     # depth is not stored on the wire; on build it is the height of the

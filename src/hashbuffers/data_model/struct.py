@@ -84,11 +84,10 @@ class StructType(FieldType[t.Mapping[str, t.Any]]):
         fields: t.Collection[StructField[t.Any]],
         struct_id: int | None = None,
     ) -> None:
-        self.fields = fields
+        self.fields = {field.index: field for field in fields}
         self.struct_id = struct_id
         names = set(field.name for field in fields)
-        indices = set(field.index for field in fields)
-        if len(indices) != len(self.fields) or len(names) != len(self.fields):
+        if len(fields) != len(self.fields) or len(names) != len(self.fields):
             raise ValueError("Duplicate field indices or names")
 
     def encode(self, value: t.Mapping[str, t.Any]) -> ec.BlockTree:
@@ -96,10 +95,10 @@ class StructType(FieldType[t.Mapping[str, t.Any]]):
         outlinks: ec.BlockStore = ec.BlockStore()
 
         for name in value:
-            if not any(field.name == name for field in self.fields):
+            if not any(field.name == name for field in self.fields.values()):
                 raise ValueError(f"Unknown field name: {name}")
 
-        for field in self.fields:
+        for field in self.fields.values():
             field_value = value.get(field.name)
             if field_value is None:
                 if field.required:
@@ -111,8 +110,10 @@ class StructType(FieldType[t.Mapping[str, t.Any]]):
             outlinks.update(tree.outlinks)
 
         max_index = max(entries.keys(), default=-1)
-        entries_list: list[ec.Array | None] = [None] * (max_index + 1)
+        entries_list: list[ec.Array | ec.InlineArray | None] = [None] * (max_index + 1)
         for index, entry in entries.items():
+            if self.fields[index].inline and entry is not None:
+                entry = ec.InlineArray(entry)
             entries_list[index] = entry
         tree = ec.fit_struct(entries_list).extended_with(outlinks)
         if self.struct_id is not None and isinstance(tree.root, ec.Table):
@@ -147,7 +148,7 @@ class StructType(FieldType[t.Mapping[str, t.Any]]):
             )
 
         values: dict[str, t.Any] = {}
-        for struct_field in self.fields:
+        for struct_field in self.fields.values():
             slot = entry.get(struct_field.index)
             array = slot.decode()
             if array is None:

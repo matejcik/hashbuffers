@@ -290,7 +290,7 @@ class TestLoadSchema:
         }
         loaded = load_schema(data)
         st = loaded.structs["Root"]
-        fields = {f.name: f for f in st.type.fields}
+        fields = {f.name: f for f in st.type.fields.values()}
         assert isinstance(fields["ids"].type, DataArrayType)
         assert fields["ids"].type.count is None
         assert isinstance(fields["vec"].type, DataArrayType)
@@ -313,7 +313,7 @@ class TestLoadSchema:
         }
         loaded = load_schema(data)
         st = loaded.structs["Root"]
-        fields = {f.name: f for f in st.type.fields}
+        fields = {f.name: f for f in st.type.fields.values()}
         assert isinstance(fields["items"].type, TableArrayType)
 
     def test_bad_version(self):
