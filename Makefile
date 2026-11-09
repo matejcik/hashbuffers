@@ -1,9 +1,9 @@
 .PHONY: style
 
 style:
-	uv run black src/ tests/
-	uv run isort src/ tests/
-	uv run pyright
+	uv run ruff check --fix src/ tests/
+	uv run ruff format src/ tests/
+	uv run pyright src/ tests/
 
 test:
 	uv run pytest

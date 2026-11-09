@@ -406,8 +406,7 @@ def load_schema(data: dict[str, t.Any]) -> LoadedSchema:
                 n_levels = _count_array_levels(type_str)
                 if n_levels == 0:
                     raise ValueError(
-                        f"max_size on non-array field "
-                        f"'{struct_name}.{fdef['name']}'"
+                        f"max_size on non-array field '{struct_name}.{fdef['name']}'"
                     )
                 if n_levels > 1:
                     raise ValueError(
