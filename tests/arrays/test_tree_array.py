@@ -1,9 +1,8 @@
-"""Unit tests for DataArray — leaf_length, leaf_to_list, __getitem__, __eq__."""
+"""Unit tests for TreeArray — len, getitem, slicing, equality, type checks."""
 
 import typing as t
 
 import pytest
-import typing_extensions as tx
 
 from hashbuffers import codec as ec
 from hashbuffers.arrays import TreeArray, build_data_array
@@ -84,8 +83,7 @@ class TestDataArrayEq:
 
 
 class TestDataArrayTypeChecks:
-    def test_leaf_to_list_rejects_non_data(self):
-        arr = make_data_array([0])
+    def test_leaf_type_mismatch_rejected(self):
         table = ec.fit_struct([None, None, None]).root
         outlink = ec.OutlinkedBlock.outlink(table)
         links = ec.Links(descent_depth=0, links=[outlink.link])

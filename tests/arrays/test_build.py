@@ -1,153 +1,181 @@
-# isort: skip_file
-"""Unit tests for array build functions — encode side."""
+"""Unit tests for the encode-side array builders in arrays.py."""
 
 import pytest
 
-pytest.skip(
-    "stale: written against the removed codec, fitting, and store APIs",
-    allow_module_level=True,
-)
-
-import pytest
-
+from hashbuffers import codec as ec
 from hashbuffers.arrays import (
-    BytestringArray,
-    BytestringTree,
-    DataArray,
-    TableArray,
-    build_bytestring_array,
-    build_bytestring_tree,
+    TreeArray,
     build_data_array,
+    build_data_array_from_buffer,
     build_table_array,
 )
-from hashbuffers.codec import SIZE_MAX, DataBlock, LinksBlock
-from hashbuffers.fitting import BlockEntry, Table
 
 
-class TestBuildBytestringTree:
-    def test_empty(self, store):
-        block = build_bytestring_tree(b"", store)
-        tree = BytestringTree(block, store)
-        assert tree.to_bytes() == b""
+def _int_array(tree: ec.BlockTree) -> TreeArray[int, memoryview]:
+    return TreeArray(
+        tree.root,
+        tree.outlinks.fetch,
+        ec.EntryType.DATA4,
+        lambda b: int.from_bytes(b, "little"),
+    )
 
-    def test_small(self, store):
-        block = build_bytestring_tree(b"hello", store)
-        tree = BytestringTree(block, store)
-        assert tree.to_bytes() == b"hello"
 
-    def test_large_creates_link_tree(self, store):
-        data = b"x" * (SIZE_MAX * 2)
-        block = build_bytestring_tree(data, store)
-        assert isinstance(block, LinksBlock)
-        tree = BytestringTree(block, store)
-        assert tree.to_bytes() == data
+def _bytes_array(
+    tree: ec.BlockTree, leaf_type: ec.EntryType = ec.EntryType.DATA1
+) -> TreeArray[bytes, memoryview]:
+    return TreeArray(
+        tree.root,
+        tree.outlinks.fetch,
+        leaf_type,
+        bytes,
+    )
+
+
+def _table_array(
+    tree: ec.BlockTree,
+) -> TreeArray[ec.Array | None, ec.Slot]:
+    return TreeArray(
+        tree.root,
+        tree.outlinks.fetch,
+        ec.EntryType.TABLE,
+        lambda slot: slot.decode(),
+    )
 
 
 class TestBuildDataArray:
-    def test_empty(self, store):
-        block = build_data_array([], 4, store)
-        arr = DataArray(block, store, 4)
-        assert len(arr) == 0
+    def test_empty(self) -> None:
+        tree = build_data_array([], align=4)
 
-    def test_small(self, store):
+        assert isinstance(tree.root, ec.Data)
+        assert tree.root.align == 4
+        assert tree.root.stride == 4
+        assert tree.root.element_count() == 0
+        assert not tree.outlinks.blocks
+
+    def test_single_block(self) -> None:
         values = [i.to_bytes(4, "little") for i in range(10)]
-        block = build_data_array(values, 4, store)
-        arr = DataArray(
-            block,
-            store,
-            4,
-            decode_element=lambda b: int.from_bytes(b, "little"),
-        )
-        assert len(arr) == 10
-        assert arr[0] == 0
-        assert arr[9] == 9
+        tree = build_data_array(values, align=4)
 
-    def test_large_creates_link_tree(self, store):
-        values = [i.to_bytes(4, "little") for i in range(2000)]
-        block = build_data_array(values, 4, store)
-        arr = DataArray(
-            block,
-            store,
-            4,
-            decode_element=lambda b: int.from_bytes(b, "little"),
-        )
-        assert len(arr) == 2000
-        assert arr[0] == 0
-        assert arr[1999] == 1999
+        assert isinstance(tree.root, ec.Data)
+        assert tree.root.stride == 4
+        assert _int_array(tree)[:] == list(range(10))
 
-    def test_elem_too_large_raises(self, store):
-        """Element whose padded size exceeds block capacity."""
-        # SIZE_MAX = 8191, start_offset = max(align, 4).
-        # With 4 byte header, available = 8187.
-        # Element of size 8188 > 8187 → max_elems=0
-        big_elem = b"\x00" * 8188
+    def test_alignment_pads_each_element(self) -> None:
+        tree = build_data_array([b"abc", b"def"], align=4)
+
+        assert isinstance(tree.root, ec.Data)
+        assert tree.root.stride == 4
+        assert bytes(tree.root.data) == b"abc\x00def\x00"
+        assert _bytes_array(tree, ec.EntryType.DATA4)[:] == [
+            b"abc\x00",
+            b"def\x00",
+        ]
+
+    def test_multiple_blocks(self) -> None:
+        per_block = ec.SIZE_MAX // 4
+        values = [i.to_bytes(4, "little") for i in range(per_block + 3)]
+        tree = build_data_array(values, align=4)
+
+        assert isinstance(tree.root, ec.Links)
+        assert _int_array(tree)[:] == list(range(per_block + 3))
+
+    def test_stride_too_large(self) -> None:
         with pytest.raises(ValueError, match="too large"):
-            build_data_array([big_elem], 8188, store)
+            build_data_array([b"x" * (ec.SIZE_MAX + 1)], align=1)
+
+    def test_element_count(self) -> None:
+        tree = build_data_array([b"aa", b"bb", b"cc"], align=2)
+        assert tree.root.element_count() == 3
+
+    def test_fair_chunking(self) -> None:
+        per_block = ec.SIZE_MAX // 4
+        count = per_block * 2 + 1
+        tree = build_data_array([b"\x00" * 4] * count, 4)
+        root = tree.root
+        assert isinstance(root, ec.Links)
+        limits = [link.limit for link in root.links]
+        assert len(limits) == 3
+        assert limits[-1] == count
+        # the first two chunks hold the same number of elements
+        assert limits[1] - limits[0] == limits[0]
+
+    def test_mixed_element_sizes(self) -> None:
+        with pytest.raises(ValueError, match="same length"):
+            build_data_array([b"a", b"bb"], align=2)
 
 
-class TestBuildBytestringArray:
-    def test_empty(self, store):
-        block = build_bytestring_array([], store)
-        arr = BytestringArray(block, store)
-        assert len(arr) == 0
+class TestBuildDataArrayFromBuffer:
+    def test_empty(self) -> None:
+        tree = build_data_array_from_buffer(b"", align=4, stride=4)
 
-    def test_small(self, store):
-        block = build_bytestring_array([b"foo", b"bar"], store)
-        arr = BytestringArray(block, store)
-        assert arr[0] == b"foo"
-        assert arr[1] == b"bar"
+        assert isinstance(tree.root, ec.Data)
+        assert tree.root.align == 4
+        assert tree.root.stride == 4
+        assert tree.root.element_count() == 0
 
-    def test_many_items_creates_link_tree(self, store):
-        items = [f"item-{i}".encode() for i in range(500)]
-        block = build_bytestring_array(items, store)
-        arr = BytestringArray(block, store)
-        assert len(arr) == 500
-        assert arr[0] == b"item-0"
-        assert arr[499] == b"item-499"
+    def test_single_block(self) -> None:
+        buffer = b"".join(i.to_bytes(4, "little") for i in range(10))
+        tree = build_data_array_from_buffer(buffer, align=4, stride=4)
 
-    def test_oversized_element_uses_table(self, store):
-        """An element larger than SIZE_MAX-6 should go through bytestring tree in TABLE."""
-        big = b"x" * (SIZE_MAX + 100)
-        block = build_bytestring_array([big], store)
-        # The leaf should be a TABLE block (not SLOTS)
-        arr = BytestringArray(block, store)
-        assert arr[0] == big
+        assert isinstance(tree.root, ec.Data)
+        assert _int_array(tree)[:] == list(range(10))
 
-    def test_block_overflow_seals_current(self, store):
-        """Elements that collectively overflow a SLOTS block should produce multiple blocks."""
-        # Fill near block capacity to force multiple SLOTS blocks
-        elem_size = 4000  # ~half of SIZE_MAX
-        items = [b"x" * elem_size for _ in range(5)]
-        block = build_bytestring_array(items, store)
-        arr = BytestringArray(block, store)
-        assert len(arr) == 5
-        for i in range(5):
-            assert arr[i] == b"x" * elem_size
+    def test_multiple_blocks(self) -> None:
+        per_block = ec.SIZE_MAX // 4
+        count = per_block + 3
+        buffer = b"".join(i.to_bytes(4, "little") for i in range(count))
+        tree = build_data_array_from_buffer(buffer, align=4, stride=4)
+
+        assert isinstance(tree.root, ec.Links)
+        assert _int_array(tree)[:] == list(range(count))
+
+    def test_bytestring_stride_one(self) -> None:
+        tree = build_data_array_from_buffer(b"hello", align=1, stride=1)
+
+        assert isinstance(tree.root, ec.Data)
+        assert _bytes_array(tree)[:] == [b"h", b"e", b"l", b"l", b"o"]
+
+    def test_stride_too_large(self) -> None:
+        with pytest.raises(ValueError, match="too large"):
+            build_data_array_from_buffer(
+                b"x" * (ec.SIZE_MAX + 1),
+                align=1,
+                stride=ec.SIZE_MAX + 1,
+            )
 
 
 class TestBuildTableArray:
-    def test_empty(self, store):
-        block = build_table_array([], store)
-        arr = TableArray(block, store)
-        assert len(arr) == 0
+    def test_empty(self) -> None:
+        tree = build_table_array([])
 
-    def test_small(self, store):
-        entries = [Table([]).build_entry(store) for _ in range(3)]
-        block = build_table_array(entries, store)
-        arr = TableArray(block, store)
-        assert len(arr) == 3
+        assert isinstance(tree.root, ec.Table)
+        assert tree.root.element_count() == 0
+        assert not tree.outlinks.blocks
 
-    def test_many_items_creates_link_tree(self, store):
-        entries = [Table([]).build_entry(store) for _ in range(200)]
-        block = build_table_array(entries, store)
-        arr = TableArray(block, store)
-        assert len(arr) == 200
+    def test_single_block(self) -> None:
+        elements = [ec.Table.empty() for _ in range(3)]
+        tree = build_table_array(elements)
 
-    def test_overflow_seals_and_retries(self, store):
-        """Elements that don't fit in a single TABLE block should be split."""
-        # Create elements large enough that only a few fit per block
-        big_data = DataBlock.build(b"\x00" * 2000, stride=4)
-        entries = [BlockEntry(big_data) for _ in range(10)]
-        block = build_table_array(entries, store)
-        arr = TableArray(block, store)
-        assert len(arr) == 10
+        assert isinstance(tree.root, ec.Table)
+        assert len(_table_array(tree)) == 3
+
+    def test_multiple_blocks(self) -> None:
+        elements = [
+            ec.Data(align=4, stride=4, data=memoryview(b"\x00" * 2000))
+            for _ in range(10)
+        ]
+        tree = build_table_array(elements)
+
+        assert isinstance(tree.root, ec.Links)
+        assert len(_table_array(tree)) == 10
+
+    def test_data_elements_roundtrip(self) -> None:
+        elements = [
+            ec.Data(align=1, stride=1, data=memoryview(bytes([i]))) for i in range(10)
+        ]
+        tree = build_table_array(elements)
+        decoded = _table_array(tree)
+
+        assert [bytes(slot.data) for slot in decoded if isinstance(slot, ec.Data)] == [
+            bytes([i]) for i in range(10)
+        ]

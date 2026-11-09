@@ -16,9 +16,7 @@ Generally, code SHOULD be updated to match the spec, NOT vice versa.
 
 Run all style/type checks at once: `make style`
 
-This runs, in order: `black`, `isort`, and `pyright`.
-
-Ignore the warning coming from `black` about not being able to format for 3.14.
+This runs, in order: `ruff check --fix`, `ruff format`, and `pyright`.
 
 ## Block Inspector
 
@@ -64,10 +62,10 @@ The module → test mapping:
 | `arrays.py` | `tests/arrays/` |
 | `data_model/*` | `tests/data_model/` |
 | `schema.py` | `tests/schema/` |
-| `schema_json.py` | `tests/test_schema_json.py` |
-| `inspector.py` | `tests/test_inspector.py` |
-| `__main__.py` | `tests/test_main.py` |
-| `trezorproto.py` | `tests/test_trezorproto.py` |
+| `schema_json.py` | `tests/tools/test_schema_json.py` |
+| `inspector.py` | `tests/tools/test_inspector.py` |
+| `__main__.py` | `tests/tools/test_main.py` |
+| `trezorproto.py` | `tests/tools/test_trezorproto.py` |
 | `util.py` | `tests/test_util.py` |
 
 The target is ~95% coverage per module from its dedicated tests. Use judgement: if

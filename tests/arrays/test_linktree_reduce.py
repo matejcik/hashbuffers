@@ -7,7 +7,7 @@
 import pytest
 
 from hashbuffers import codec as ec
-from hashbuffers.arrays import linktree_reduce
+from hashbuffers.arrays import limits_to_cumulative, linktree_reduce
 
 
 def make_leaf(data: bytes = b"x") -> ec.Data:
@@ -60,3 +60,19 @@ class TestLinktreeReduce:
             result.outlinks.fetch(link.digest).body for link in result.root.links
         ]
         assert [bytes(leaf.data) for leaf in fetched] == [bytes([i]) for i in range(10)]
+
+
+class TestLimitsToCumulative:
+    def _link(self, digest_byte: int, limit: int) -> ec.Link:
+        return ec.Link(bytes([digest_byte]) * 32, limit)
+
+    def test_single_link(self):
+        links = [self._link(0, 5)]
+        result = limits_to_cumulative(links)
+        assert result[0].limit == 5
+        assert result[0].digest == links[0].digest
+
+    def test_multiple_links(self):
+        links = [self._link(0, 3), self._link(1, 5), self._link(2, 2)]
+        result = limits_to_cumulative(links)
+        assert [link.limit for link in result] == [3, 8, 10]

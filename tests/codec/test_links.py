@@ -1,7 +1,8 @@
-"""Tests for the LINKS array and the LINKS block.
+"""Tests for the LINKS array, LINKS block, and LINKS metadata.
 
-Block-level rules live here: the "at least 2 links" restriction and the
-header metadata layout. Element-level `Link` primitives are in `test_primitives.py`.
+Block-level rules live here: the "at least 2 links" restriction, header metadata
+layout, leaf type, and descent depth. Element-level `Link` primitives are in
+`test_entries.py`.
 """
 
 import pytest
@@ -22,7 +23,13 @@ def make_links(
 class TestLinksArray:
     def test_roundtrip(self):
         array = make_links()
-        assert list(array) == two_links()
+        block = ec.Block.from_array(array)
+        decoded = ec.Block.decode(block.encode()).body
+        assert isinstance(decoded, ec.Links)
+        assert list(decoded) == two_links()
+
+    def test_empty(self):
+        assert ec.Links.empty().links == []
 
     def test_element_count_is_last_limit(self):
         array = ec.Links(
@@ -35,9 +42,6 @@ class TestLinksArray:
     def test_block_header_field_requires_leaf_type(self):
         with pytest.raises(ValueError, match="leaf type"):
             make_links(leaf_type=None).block_header_field()
-
-    def test_empty(self):
-        assert ec.Links.empty().links == []
 
 
 class TestLinksBlock:
@@ -84,11 +88,6 @@ class TestLinksBlock:
         with pytest.raises(ValueError, match="not a multiple of link size"):
             ec.Block.decode(entry + metadata + payload)
 
-    def test_decode_rejects_trailing_data(self):
-        encoded = ec.Block.from_array(make_links()).encode()
-        with pytest.raises(IOError, match="Unparsed trailing data"):
-            ec.Block.decode(encoded + b"x")
-
     def test_leaf_type_must_be_a_leaf_or_links(self):
         for bad in (
             ec.EntryType.NULL,
@@ -111,6 +110,73 @@ class TestLinksBlock:
         make_links(descent_depth=ec.DESCENT_DEPTH_MAX).validate()
         with pytest.raises(ValueError, match="out of bounds"):
             make_links(descent_depth=ec.DESCENT_DEPTH_MAX + 1).validate()
+
+
+class TestLinksMetadata:
+    def _links(self, descent: int, leaf_type: ec.EntryType) -> ec.Links:
+        return ec.Links(
+            descent_depth=descent,
+            leaf_type=leaf_type,
+            links=[ec.Link(b"\x01" * 32, 5), ec.Link(b"\x02" * 32, 9)],
+        )
+
+    def test_metadata_layout(self):
+        links = self._links(3, ec.EntryType.DATA4)
+        block = ec.Block.from_array(links)
+        metadata = block.header.metadata
+        assert metadata >> ec.LINKS_LEAF_TYPE_SHIFT == ec.EntryType.DATA4
+        assert (metadata >> ec.LINKS_DESCENT_DEPTH_SHIFT) & 0x7 == 3
+        assert metadata & ec.LINKS_RESERVED_MASK == 0
+
+    def test_leaf_type_and_depth_roundtrip(self):
+        links = self._links(3, ec.EntryType.DATA4)
+        decoded = ec.Block.decode(ec.Block.from_array(links).encode()).body
+        assert isinstance(decoded, ec.Links)
+        assert decoded.leaf_type == ec.EntryType.DATA4
+        assert decoded.descent_depth == 3
+
+    def test_reserved_bits_rejected(self):
+        links = self._links(0, ec.EntryType.DATA1)
+        encoded = bytearray(ec.Block.from_array(links).encode())
+        metadata = int.from_bytes(encoded[2:4], "little") | 0x1
+        encoded[2:4] = metadata.to_bytes(2, "little")
+        with pytest.raises(ValueError, match="LINKS reserved"):
+            ec.Block.decode(bytes(encoded))
+
+    def test_invalid_leaf_type_rejected(self):
+        links = ec.Links(
+            descent_depth=0,
+            leaf_type=ec.EntryType.NULL,
+            links=[ec.Link(b"\x01" * 32, 5), ec.Link(b"\x02" * 32, 9)],
+        )
+        with pytest.raises(ValueError, match="Invalid leaf type"):
+            links.validate()
+
+    def test_stored_descent_depth_rejected(self):
+        links = self._links(ec.DESCENT_DEPTH_MAX, ec.EntryType.DATA1)
+        block = ec.Block.from_array(links)
+        with pytest.raises(ValueError, match="descent depth"):
+            block.validate()
+
+    def test_stored_descent_depth_max_allowed(self):
+        links = self._links(ec.DESCENT_DEPTH_MAX - 1, ec.EntryType.DATA1)
+        ec.Block.from_array(links).validate()
+
+    def test_empty_links_rejected(self):
+        links = ec.Links(descent_depth=0, leaf_type=ec.EntryType.DATA1, links=[])
+        with pytest.raises(ValueError, match="Empty LINKS"):
+            links.validate()
+
+    def test_embedded_links_budget(self):
+        links = ec.Links(
+            descent_depth=ec.DESCENT_DEPTH_MAX,
+            leaf_type=ec.EntryType.DATA1,
+            links=[ec.Link(b"\x01" * 32, 5)],
+        )
+        table = ec.Table(depth=1, slots=[ec.Slot.new(links)])
+        decoded = table.slots[0].decode()
+        assert isinstance(decoded, ec.Links)
+        assert decoded.descent_depth == ec.DESCENT_DEPTH_MAX
 
 
 def test_leaf_type_of():

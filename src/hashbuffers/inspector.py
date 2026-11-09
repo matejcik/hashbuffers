@@ -2,7 +2,7 @@
 
 Decodes one block — a 4-byte header plus an array payload — and prints its
 structure. Parsing is fault-tolerant: a bad block still yields the header and
-whatever body bytes could be read.
+whatever structure could be read, with validation errors reported separately.
 """
 
 from __future__ import annotations
@@ -104,6 +104,10 @@ def _slot_text(slot: dict[str, t.Any]) -> str:
     if kind == "NULL":
         return "NULL"
     text = f"{kind} value={slot['value']} length={slot['length']}"
+    if "align" in slot:
+        text += f" align={slot['align']}"
+    if "stride" in slot:
+        text += f" stride={slot['stride']}"
     if "data" in slot:
         text += f" data={slot['data']}"
     if "error" in slot:
@@ -121,6 +125,17 @@ def _hex(data: bytes, max_bytes: int = 64) -> str:
 
 def _link_lines(links: t.Sequence[ec.Link]) -> list[str]:
     return [f"digest={link.digest.hex()} limit={link.limit}" for link in links]
+
+
+def _links_details(links: ec.Links) -> dict[str, t.Any]:
+    details: dict[str, t.Any] = {
+        "descent_depth": links.descent_depth,
+        "elem_count": links.element_count(),
+        "links": _link_lines(links.links),
+    }
+    if links.leaf_type is not None:
+        details["leaf_type"] = links.leaf_type.name
+    return details
 
 
 def _slot_info(slot: ec.Slot, max_depth: int, depth: int) -> dict[str, t.Any]:
@@ -146,13 +161,10 @@ def _slot_info(slot: ec.Slot, max_depth: int, depth: int) -> dict[str, t.Any]:
             "slots": [_slot_info(child, max_depth, depth + 1) for child in array.slots],
         }
     elif isinstance(array, ec.Links):
-        info["nested"] = {
-            "type": "LINKS",
-            "descent_depth": array.descent_depth,
-            "elem_count": array.element_count(),
-            "links": _link_lines(array.links),
-        }
+        info["nested"] = {"type": "LINKS", **_links_details(array)}
     elif isinstance(array, ec.Data):
+        info["align"] = array.align
+        info["stride"] = array.stride
         info["data"] = _hex(bytes(array.data))
     return info
 
@@ -162,10 +174,15 @@ def _details_from_block(
 ) -> dict[str, t.Any]:
     body = block.body
     if isinstance(body, ec.Data):
+        try:
+            elem_count = body.element_count()
+        except Exception:
+            # A zero stride divides by zero; validation reports it separately.
+            elem_count = None
         return {
             "align": body.align,
             "stride": body.stride,
-            "elem_count": body.element_count(),
+            "elem_count": elem_count,
             "data": _hex(bytes(body.data)),
         }
     if isinstance(body, ec.Table):
@@ -175,12 +192,15 @@ def _details_from_block(
             "slots": [_slot_info(slot, max_depth, depth) for slot in body.slots],
         }
     if isinstance(body, ec.Links):
-        return {
-            "descent_depth": body.descent_depth,
-            "elem_count": body.element_count(),
-            "links": _link_lines(body.links),
-        }
+        return _links_details(body)
     return {"raw": _hex(block.encode())}
+
+
+def _raw_details(header: ec.BlockHeader, data: bytes) -> dict[str, t.Any]:
+    return {
+        "aux": header.metadata,
+        "raw": _hex(data[4:]),
+    }
 
 
 def inspect_block(
@@ -206,29 +226,41 @@ def inspect_block(
     result.block_type = header.entry.type.name
     result.size = header.data_size
     content_end = 4 + header.data_size
+
     if len(data) < content_end:
         result.error = (
             f"Truncated: declared content size {header.data_size}, "
             f"got {max(0, len(data) - 4)} bytes"
         )
+        result.details = _raw_details(header, data)
+        return result
 
+    if content_end > ec.BLOCK_MAX:
+        result.error = f"Block size {content_end} exceeds {ec.BLOCK_MAX}"
+        result.details = _raw_details(header, data[:content_end])
+        return result
+
+    if header.entry.type not in _BLOCK_TYPES:
+        result.error = f"Not a block type: {header.entry.type.name}"
+        result.details = _raw_details(header, data[:content_end])
+        return result
+
+    block_cls = ec.Block._SUBCLASSES[header.entry.type]
     try:
-        if header.entry.type not in _BLOCK_TYPES:
-            raise ValueError(f"Not a block type: {header.entry.type.name}")
-        if len(data) < content_end:
-            raise ValueError(result.error or "truncated block")
-        block = ec.Block.decode(data[:content_end])
-        result.details = _details_from_block(block, max_depth, _depth)
-        if len(data) > content_end:
-            result.details["trailing"] = len(data) - content_end
+        block = block_cls._decode_without_validation(header, data[4:content_end])
     except Exception as e:
-        if result.error is None:
-            result.error = str(e)
-        if result.details is None:
-            result.details = {
-                "aux": header.metadata,
-                "raw": _hex(data[4:content_end] if len(data) > 4 else b""),
-            }
+        result.error = str(e)
+        result.details = _raw_details(header, data[:content_end])
+        return result
+
+    result.details = _details_from_block(block, max_depth, _depth)
+    try:
+        block.validate()
+    except Exception as e:
+        result.error = str(e)
+
+    if len(data) > content_end:
+        result.details["trailing"] = len(data) - content_end
 
     return result
 

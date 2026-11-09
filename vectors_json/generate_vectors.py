@@ -248,42 +248,25 @@ def link_bytes(digest: bytes, limit: int) -> bytes:
 
 
 def struct_schema(
-    fields: list[tuple[int, str, str]],
+    fields: list[tuple[int, str, str] | tuple[int, str, str, dict[str, t.Any]]],
     *,
     name: str = "Root",
     structs: dict[str, t.Any] | None = None,
+    struct_id: int | None = None,
 ) -> dict[str, t.Any]:
     all_structs = dict(structs or {})
-    all_structs[name] = {
-        "fields": [
-            {"index": index, "name": fname, "type": ftype}
-            for index, fname, ftype in fields
-        ]
-    }
+    field_dicts = []
+    for field in fields:
+        index, fname, ftype = field[:3]
+        extra = field[3] if len(field) == 4 else {}
+        field_dicts.append(
+            {"index": index, "name": fname, "type": ftype, **extra}
+        )
+    all_structs[name] = {"fields": field_dicts}
+    if struct_id is not None:
+        all_structs[name]["struct_id"] = struct_id
     return {"version": 1, "root": name, "structs": all_structs}
 
-
-def nesting_schema(levels: int) -> dict[str, t.Any]:
-    structs: dict[str, t.Any] = {
-        "T0": {"fields": [{"index": 0, "name": "v", "type": "u8"}]}
-    }
-    for level in range(1, levels + 1):
-        structs[f"T{level}"] = {
-            "fields": [{"index": 0, "name": "inner", "type": f"T{level - 1}"}]
-        }
-    return {"version": 1, "root": f"T{levels}", "structs": structs}
-
-
-def nesting_message(levels: int, value: int) -> dict[str, t.Any]:
-    message: dict[str, t.Any] = {"v": value}
-    for _ in range(levels):
-        message = {"inner": message}
-    return message
-
-
-U8_ARRAY_SCHEMA = struct_schema([(0, "data", "u8[]")])
-BYTES_SCHEMA = struct_schema([(0, "data", "bytes")])
-SIMPLE_SCHEMA = struct_schema([(0, "x", "u8")])
 
 
 # ---- Spec checker (iterative: the unbounded nest is deeper than sys.getrecursionlimit) ----
@@ -579,6 +562,7 @@ def positive(
     return {
         "name": name,
         "description": description,
+        "level": "schema",
         "schema": dump_schema(root_cls),
         "message": message,
         "root_digest": sha(root_bytes).hex(),
@@ -601,8 +585,28 @@ def hand_positive(
     return {
         "name": name,
         "description": description,
+        "level": "schema",
         "schema": schema,
         "message": message,
+        "root_digest": sha(root_bytes).hex(),
+        "store": store_hex(mapping),
+        "source": "hand",
+    }
+
+
+def codec_positive(
+    name: str,
+    description: str,
+    blocks: list[bytes],
+) -> dict[str, t.Any]:
+    root_bytes = blocks[-1]
+    mapping = {sha(body): body for body in blocks}
+    _require(len(mapping) == len(blocks), f"{name}: duplicate block digest")
+    assert_valid(name, mapping, root_bytes)
+    return {
+        "name": name,
+        "description": description,
+        "level": "codec",
         "root_digest": sha(root_bytes).hex(),
         "store": store_hex(mapping),
         "source": "hand",
@@ -612,7 +616,6 @@ def hand_positive(
 def negative(
     name: str,
     description: str,
-    schema: dict[str, t.Any],
     root_bytes: bytes,
     error: str,
     extra_blocks: list[bytes] | None = None,
@@ -626,6 +629,62 @@ def negative(
     return {
         "name": name,
         "description": description,
+        "level": "codec",
+        "root_digest": sha(root_bytes).hex(),
+        "store": store_hex(mapping),
+        "error": error,
+    }
+
+
+def graph_negative(
+    name: str,
+    description: str,
+    root_bytes: bytes,
+    graph_error: str,
+    extra_blocks: list[bytes],
+) -> dict[str, t.Any]:
+    mapping: dict[bytes, bytes] = {}
+    for body in extra_blocks:
+        mapping[sha(body)] = body
+    mapping[sha(root_bytes)] = root_bytes
+    _require(spec_error(root_bytes) is None, f"{name}: root is not codec-valid")
+    actual = follow_error(mapping, root_bytes)
+    _require(
+        actual == graph_error, f"{name}: traversal {actual!r}, expected {graph_error!r}"
+    )
+    return {
+        "name": name,
+        "description": description,
+        "level": "codec",
+        "root_digest": sha(root_bytes).hex(),
+        "store": store_hex(mapping),
+        "error": graph_error,
+        "graph_error": graph_error,
+    }
+
+
+def schema_negative(
+    name: str,
+    description: str,
+    schema: dict[str, t.Any],
+    root_bytes: bytes,
+    error: str,
+    extra_blocks: list[bytes] | None = None,
+) -> dict[str, t.Any]:
+    mapping: dict[bytes, bytes] = {}
+    for body in extra_blocks or []:
+        mapping[sha(body)] = body
+    mapping[sha(root_bytes)] = root_bytes
+    for digest, body in mapping.items():
+        actual = spec_error(body)
+        _require(
+            actual is None,
+            f"{name}: {actual} in codec-valid block {digest.hex()[:12]}",
+        )
+    return {
+        "name": name,
+        "description": description,
+        "level": "schema",
         "schema": schema,
         "root_digest": sha(root_bytes).hex(),
         "store": store_hex(mapping),
@@ -1074,15 +1133,13 @@ def gen_positive() -> list[dict[str, t.Any]]:
     leaf_byte = b"\x2a"
     exact = table_block(nest_tables(NESTING_DEPTH_MAX, data1_table(leaf_byte)))
     vectors.append(
-        hand_positive(
+        codec_positive(
             "nesting_depth_exact_max",
             "Sixteen nested TABLE arrays, the maximum. A TABLE block starts with "
             "nesting budget 16. Each nested TABLE decrements it. The innermost "
             "table holds a DATA1 byte and sits at budget 0, so it must not itself "
             "contain a TABLE. struct_id is 0xffff (not specified). The budget is "
             "not a header field: the reader starts at 16 and counts down.",
-            nesting_schema(NESTING_DEPTH_MAX),
-            nesting_message(NESTING_DEPTH_MAX, 0x2A),
             [exact],
         )
     )
@@ -1095,14 +1152,12 @@ def gen_positive() -> list[dict[str, t.Any]]:
     padded[2:4] = b"\xa5\x5a"
     padded[4:] = float_bits
     vectors.append(
-        hand_positive(
+        codec_positive(
             "nonzero_alignment_padding",
             "f32 1.0. The DATA4 span is aligned to 4, and the two padding bytes "
             "are 0xa5 0x5a rather than zero. The span is still [4, 8). A reader "
             "that requires zero padding rejects a valid block. Canonical encoders "
             "do write zeros.",
-            struct_schema([(0, "x", "f32")]),
-            {"x": 1.0},
             [table_block(bytes(padded))],
         )
     )
@@ -1133,10 +1188,10 @@ def gen_positive() -> list[dict[str, t.Any]]:
             "all_null; readers must accept both.",
             struct_schema(
                 [
-                    (0, "a", "u8"),
-                    (1, "b", "u8"),
-                    (2, "c", "u8"),
-                    (3, "d", "u8"),
+                    (0, "a", "u8", {"required": False}),
+                    (1, "b", "u8", {"required": False}),
+                    (2, "c", "u8", {"required": False}),
+                    (3, "d", "u8", {"required": False}),
                 ]
             ),
             {},
@@ -1149,14 +1204,12 @@ def gen_positive() -> list[dict[str, t.Any]]:
     endian_link = link_bytes(sha(endian_leaf), 256)
     endian_root = table_block(table_with_bodies([(LINKS, endian_link)]))
     vectors.append(
-        hand_positive(
+        codec_positive(
             "little_endian_link_limit",
             "One link whose limit is 256, the byte length of the target DATA1 "
             "block. On the wire the limit is 00 01 00 00. Read as big-endian it "
             "is 65536. A reader that then allocates 65536 elements, or rejects "
             "the count, is wrong: the encoding is valid and the count is 256.",
-            BYTES_SCHEMA,
-            {"data": "11" * 256},
             [endian_leaf, endian_root],
         )
     )
@@ -1183,7 +1236,7 @@ def gen_positive() -> list[dict[str, t.Any]]:
     descent_root = table_block(table_with_bodies([(LINKS, embedded)]))
     descent_blocks.append(descent_root)
     vectors.append(
-        hand_positive(
+        codec_positive(
             "links_descent_exact_max",
             "Longest legal link path. The LINKS array embedded in the root TABLE "
             "starts at descent budget 5 and points at a LINKS block of descent 4, "
@@ -1191,9 +1244,357 @@ def gen_positive() -> list[dict[str, t.Any]]:
             "the same child, so there are 32 leaves and one distinct block per level. "
             "Each LINKS header stores leaf_type DATA1 in the top 3 bits and descent "
             "in the next 3 (4, then 3, 2, 1, 0). The low 10 bits are 0.",
-            U8_ARRAY_SCHEMA,
-            {"data": [0x11] * 32},
             descent_blocks,
+        )
+    )
+
+    # ---- additional schema-level positives ----
+
+    class CanonicalTrailing(HashBuffer):
+        a: int | None = Field(0, U8, required=False)
+        b: int | None = Field(1, U8, required=False)
+
+    vectors.append(
+        positive(
+            "canonical_trailing_null",
+            "Field 0 is present and field 1 is absent. The canonical encoder "
+            "truncates the table after the last non-NULL entry, so the TABLE has "
+            "one entry.",
+            CanonicalTrailing,
+            CanonicalTrailing(a=1),
+            {"a": 1},
+        )
+    )
+
+    class EnumArray(HashBuffer):
+        colors: t.Sequence[Color] | None = Field(0, Array(EnumType(Color)))
+
+    vectors.append(
+        positive(
+            "enum_array",
+            "Variable-length array of a u8-backed enum, encoded as a DATA1 "
+            "array.",
+            EnumArray,
+            EnumArray(colors=[Color.RED, Color.BLUE]),
+            {"colors": ["RED", "BLUE"]},
+        )
+    )
+
+    class FixedArrayRequired(HashBuffer):
+        vec: t.Sequence[int] = Field(0, Array(U32, count=3), required=True)
+
+    vectors.append(
+        positive(
+            "fixed_array_required",
+            "Required fixed-count u32 list encoded as one DATA4 span of 12 "
+            "bytes.",
+            FixedArrayRequired,
+            FixedArrayRequired(vec=[10, 20, 30]),
+            {"vec": [10, 20, 30]},
+        )
+    )
+
+    class NestedArray(HashBuffer):
+        arrays: t.Sequence[t.Sequence[int]] | None = Field(0, Array(Array(U32)))
+
+    vectors.append(
+        positive(
+            "nested_array",
+            "Variable list of variable u32 lists, encoded as a TABLE of DATA "
+            "arrays.",
+            NestedArray,
+            NestedArray(arrays=[[1, 2, 3], [], [100, 200]]),
+            {"arrays": [[1, 2, 3], [], [100, 200]]},
+        )
+    )
+
+    class StructIdRoot(HashBuffer):
+        STRUCT_ID = 0x1234
+        value: int = Field(0, U8, required=True)
+
+    vectors.append(
+        positive(
+            "struct_id_root",
+            "Root TABLE carries struct_id 0x1234 in the block header.",
+            StructIdRoot,
+            StructIdRoot(value=1),
+            {"value": 1},
+        )
+    )
+
+    class NestedIdInner(HashBuffer):
+        STRUCT_ID = 0x1234
+        data: bytes = Field(0, Bytes, required=True)
+
+    class NestedIdOuter(HashBuffer):
+        STRUCT_ID = 0x10
+        inner: NestedIdInner = Field(0, NestedIdInner, required=True)
+
+    vectors.append(
+        positive(
+            "nested_struct_id",
+            "An outlinked nested TABLE keeps its own struct_id in its block "
+            "header.",
+            NestedIdOuter,
+            NestedIdOuter(inner=NestedIdInner(data=b"x" * 8184)),
+            {"inner": {"data": ("78" * 8184)}},
+        )
+    )
+
+    inline_schema = {
+        "version": 1,
+        "root": "Inline",
+        "structs": {
+            "Inline": {
+                "fields": [
+                    {
+                        "index": 0,
+                        "name": "data",
+                        "type": "bytes",
+                        "required": False,
+                        "inline": True,
+                    }
+                ]
+            }
+        },
+    }
+    inline_block = table_block(data1_table(b"\x00" * 40))
+    vectors.append(
+        hand_positive(
+            "inline_member",
+            "An inline bytes member of 40 bytes stays embedded in the parent "
+            "TABLE even though a non-inline member of that size could be outlinked.",
+            inline_schema,
+            {"data": "00" * 40},
+            [inline_block],
+        )
+    )
+
+    # ---- additional codec-level positives ----
+
+    vectors.append(
+        codec_positive(
+            "data2_block",
+            "A DATA2 block with stride 2 and two elements.",
+            [data_block(b"\x01\x00\x02\x00", DATA2, stride=2)],
+        )
+    )
+
+    vectors.append(
+        codec_positive(
+            "data4_stride8_block",
+            "A DATA4 block with stride 8 and two elements. The element size is "
+            "not the alignment.",
+            [data_block(b"\x00" * 16, DATA4, stride=8)],
+        )
+    )
+
+    vectors.append(
+        codec_positive(
+            "table_data2_and_data4",
+            "A TABLE with one DATA2 and one DATA4 entry.",
+            [table_block(table_with_bodies([(DATA2, b"\x01\x00"), (DATA4, b"\x02\x00\x00\x00")]))],
+        )
+    )
+
+    links_leaf_1 = table_block(data1_table(b"\x01"))
+    links_leaf_2 = table_block(table_with_bodies([(DATA1, b"\x02"), (DATA1, b"\x03")]))
+    links_body = link_bytes(sha(links_leaf_1), 1) + link_bytes(sha(links_leaf_2), 3)
+    vectors.append(
+        codec_positive(
+            "links_leaf_type_table",
+            "A LINKS block whose leaves are TABLE blocks.",
+            [links_leaf_1, links_leaf_2, links_block(links_body, TABLE, 0)],
+        )
+    )
+
+    links_data2_1 = data_block(b"\x01\x00", DATA2, stride=2)
+    links_data2_2 = data_block(b"\x02\x00\x03\x00", DATA2, stride=2)
+    links_data2_body = link_bytes(sha(links_data2_1), 1) + link_bytes(
+        sha(links_data2_2), 3
+    )
+    vectors.append(
+        codec_positive(
+            "links_leaf_type_data2",
+            "A LINKS block whose leaves are DATA2 blocks.",
+            [links_data2_1, links_data2_2, links_block(links_data2_body, DATA2, 0)],
+        )
+    )
+
+    tree_leaf_3 = table_block(data1_table(b"\x04"))
+    tree_leaf_4 = table_block(table_with_bodies([(DATA1, b"\x05"), (DATA1, b"\x06")]))
+    inner1_body = link_bytes(sha(links_leaf_1), 1) + link_bytes(sha(links_leaf_2), 3)
+    inner1 = links_block(inner1_body, TABLE, 0)
+    inner2_body = link_bytes(sha(tree_leaf_3), 1) + link_bytes(sha(tree_leaf_4), 3)
+    inner2 = links_block(inner2_body, TABLE, 0)
+    tree_root_body = link_bytes(sha(inner1), 3) + link_bytes(sha(inner2), 6)
+    tree_root = table_block(table_with_bodies([(LINKS, tree_root_body)]))
+    vectors.append(
+        codec_positive(
+            "table_link_tree",
+            "A two-level TABLE link tree: the root TABLE points at two LINKS "
+            "blocks, each pointing at two TABLE leaves.",
+            [
+                links_leaf_1,
+                links_leaf_2,
+                tree_leaf_3,
+                tree_leaf_4,
+                inner1,
+                inner2,
+                tree_root,
+            ],
+        )
+    )
+
+    vectors.append(
+        codec_positive(
+            "struct_id_root_block",
+            "A root TABLE block with struct_id 0x1234.",
+            [table_block(data1_table(b"\x01"), struct_id=0x1234)],
+        )
+    )
+
+    nested_id_leaf = table_block(data1_table(b"\x01"), struct_id=0x1234)
+    nested_id_root = table_block(
+        table_with_bodies([(LINKS, link_bytes(sha(nested_id_leaf), 1))])
+    )
+    vectors.append(
+        codec_positive(
+            "nested_struct_id_block",
+            "A nested outlinked TABLE block with struct_id 0x1234.",
+            [nested_id_leaf, nested_id_root],
+        )
+    )
+
+    vectors.append(
+        codec_positive(
+            "trailing_null_table",
+            "A TABLE with a DATA1 entry followed by an empty NULL entry.",
+            [table_block(table_with_bodies([(DATA1, b"\x01"), (NULL, b"")]))],
+        )
+    )
+
+    vectors.append(
+        codec_positive(
+            "empty_data_block",
+            "A DATA1 block with a zero-length payload.",
+            [data_block(b"", DATA1, stride=1)],
+        )
+    )
+
+    vectors.append(
+        codec_positive(
+            "empty_table_block",
+            "A TABLE block with a zero-length payload.",
+            [table_block(b"")],
+        )
+    )
+
+    vectors.append(
+        codec_positive(
+            "data_size_max",
+            "A DATA1 block whose payload is exactly SIZE_MAX.",
+            [data_block(b"\x00" * SIZE_MAX, DATA1, stride=1)],
+        )
+    )
+
+    vectors.append(
+        codec_positive(
+            "table_size_max",
+            "A TABLE block whose payload is exactly SIZE_MAX: one DATA1 "
+            "entry of SIZE_MAX-2 bytes.",
+            [table_block(table_with_bodies([(DATA1, b"\x00" * (SIZE_MAX - 2))]))],
+        )
+    )
+
+    vectors.append(
+        codec_positive(
+            "table_data4_fit_boundary",
+            "A TABLE with a 4-aligned DATA4 entry of SIZE_MAX-4 bytes, the "
+            "largest element that fits as the only entry.",
+            [table_block(table_with_bodies([(DATA4, b"\x00" * (SIZE_MAX - 4))]))],
+        )
+    )
+
+    boundary_leaf = data_block(b"\x00" * (SIZE_MAX - 1), DATA1, stride=1)
+    boundary_root = table_block(
+        table_with_bodies([(LINKS, link_bytes(sha(boundary_leaf), SIZE_MAX - 1))])
+    )
+    vectors.append(
+        codec_positive(
+            "fit_boundary_outlink",
+            "A TABLE with a one-link LINKS entry to a DATA1 block of "
+            "SIZE_MAX-1 bytes.",
+            [boundary_leaf, boundary_root],
+        )
+    )
+
+    two_1 = data_block(b"\x01", DATA1, stride=1)
+    two_2 = data_block(b"\x02", DATA1, stride=1)
+    two_body = link_bytes(sha(two_1), 1) + link_bytes(sha(two_2), 2)
+    vectors.append(
+        codec_positive(
+            "links_two_links",
+            "A LINKS block with exactly two links.",
+            [two_1, two_2, links_block(two_body, DATA1, 0)],
+        )
+    )
+
+    many_leaves = [data_block(bytes([i % 256]), DATA1, stride=1) for i in range(227)]
+    many_body = b""
+    limit = 0
+    for leaf in many_leaves:
+        limit += 1
+        many_body += link_bytes(sha(leaf), limit)
+    vectors.append(
+        codec_positive(
+            "links_227",
+            "A LINKS block with 227 links, the most that fit in SIZE_MAX.",
+            [*many_leaves, links_block(many_body, DATA1, 0)],
+        )
+    )
+
+    many_leaves_228 = [
+        data_block(bytes([i % 256]), DATA1, stride=1) for i in range(228)
+    ]
+    first_inner_body = b""
+    second_inner_body = b""
+    for i, leaf in enumerate(many_leaves_228[:114], start=1):
+        first_inner_body += link_bytes(sha(leaf), i)
+    for i, leaf in enumerate(many_leaves_228[114:], start=1):
+        second_inner_body += link_bytes(sha(leaf), i)
+    first_inner = links_block(first_inner_body, DATA1, 0)
+    second_inner = links_block(second_inner_body, DATA1, 0)
+    root_228_body = link_bytes(sha(first_inner), 114) + link_bytes(
+        sha(second_inner), 228
+    )
+    vectors.append(
+        codec_positive(
+            "links_228_tree",
+            "228 leaves need a two-level LINKS tree: 114 + 114 under one root.",
+            [
+                *many_leaves_228,
+                first_inner,
+                second_inner,
+                links_block(root_228_body, DATA1, 1),
+            ],
+        )
+    )
+
+    vectors.append(
+        codec_positive(
+            "all_null_table",
+            "A TABLE with four NULL entries and an empty heap.",
+            [table_block(b"".join(entry(NULL, 8) for _ in range(4)))],
+        )
+    )
+
+    vectors.append(
+        codec_positive(
+            "data4_nan_payload",
+            "A DATA4 block of one f64 with a specific NaN payload. The codec "
+            "does not interpret the bytes.",
+            [data_block(struct.pack("<d", float("nan")), DATA4, stride=8)],
         )
     )
 
@@ -1213,11 +1614,8 @@ def gen_negative() -> list[dict[str, t.Any]]:
         description: str,
         root_bytes: bytes,
         error: str,
-        schema: dict[str, t.Any] | None = None,
     ) -> None:
-        vectors.append(
-            negative(name, description, schema or SIMPLE_SCHEMA, root_bytes, error)
-        )
+        vectors.append(negative(name, description, root_bytes, error))
 
     add(
         "reserved_block_type_null",
@@ -1416,7 +1814,6 @@ def gen_negative() -> list[dict[str, t.Any]]:
         "accepts this.",
         table_block(nest_tables(NESTING_DEPTH_MAX + 1, data1_table(b"\x2a"))),
         ERR_NESTING,
-        nesting_schema(NESTING_DEPTH_MAX),
     )
     unbounded = max_nested_tables()
     _require(len(unbounded) == SIZE_MAX, f"unbounded nest is {len(unbounded)} bytes")
@@ -1568,6 +1965,221 @@ def gen_negative() -> list[dict[str, t.Any]]:
         links_block(two_ok, RESERVED_A, 0),
         ERR_LEAF_TYPE,
     )
+    add(
+        "embedded_links_not_multiple",
+        "A LINKS entry embedded in a TABLE whose span is 37 bytes, one past a "
+        "link. Embedded LINKS arrays have the same multiple-of-36 rule as blocks.",
+        block(TABLE, table_with_bodies([(LINKS, b"\x00" * 37)])),
+        ERR_LINKS_LENGTH,
+    )
+    add(
+        "data2_stride_not_multiple",
+        "A DATA2 block with stride 3. Stride must be a multiple of the type "
+        "alignment (2).",
+        data_block(b"\x00\x00", DATA2, stride=3),
+        ERR_STRIDE_ALIGN,
+    )
+
+    inner_leaf_1 = data_block(b"\x01", DATA1, stride=1)
+    inner_leaf_2 = data_block(b"\x02", DATA1, stride=1)
+    inner_links_body = link_bytes(sha(inner_leaf_1), 1) + link_bytes(
+        sha(inner_leaf_2), 2
+    )
+    inner_links = links_block(inner_links_body, DATA1, 0)
+    data2_leaf = data_block(b"\x03\x00", DATA2, stride=2)
+    leaf_mismatch_root = links_block(
+        link_bytes(sha(inner_links), 2) + link_bytes(sha(data2_leaf), 3),
+        DATA2,
+        0,
+    )
+    vectors.append(
+        graph_negative(
+            "links_leaf_type_mismatch",
+            "A LINKS block declares DATA2 but its first child is a LINKS "
+            "block with leaf_type DATA1.",
+            leaf_mismatch_root,
+            ERR_LEAF_MISMATCH,
+            [inner_leaf_1, inner_leaf_2, inner_links, data2_leaf],
+        )
+    )
+
+    block_leaf_data = data_block(b"\x01", DATA1, stride=1)
+    block_leaf_table = table_block(data1_table(b"\x02"))
+    block_leaf_root = links_block(
+        link_bytes(sha(block_leaf_data), 1)
+        + link_bytes(sha(block_leaf_table), 2),
+        TABLE,
+        0,
+    )
+    vectors.append(
+        graph_negative(
+            "links_block_leaf_type_mismatch",
+            "A LINKS block declares TABLE but its first child is a DATA1 block.",
+            block_leaf_root,
+            ERR_BLOCK_LEAF,
+            [block_leaf_data, block_leaf_table],
+        )
+    )
+
+    missing_root = links_block(
+        link_bytes(b"\x11" * 32, 1) + link_bytes(b"\x22" * 32, 2), DATA1, 0
+    )
+    vectors.append(
+        graph_negative(
+            "missing_block",
+            "A LINKS block points at a digest that is not in the store.",
+            missing_root,
+            ERR_MISSING,
+            [],
+        )
+    )
+
+    return vectors
+
+
+# ============================================================
+# Schema-level negative test vectors
+#
+# Every block is codec-valid; the schema-aware reader must reject it.
+# ============================================================
+
+
+def gen_negative_schema() -> list[dict[str, t.Any]]:
+    vectors: list[dict[str, t.Any]] = []
+
+    required_schema = struct_schema([(0, "name", "bytes"), (1, "value", "u32")])
+    required_root = table_block(
+        table_with_bodies([(NULL, b""), (DATA4, b"\x2a\x00\x00\x00")])
+    )
+    vectors.append(
+        schema_negative(
+            "required_field_null",
+            "A required bytes field is NULL. The codec accepts the TABLE; the "
+            "schema reader must reject the missing required member.",
+            required_schema,
+            required_root,
+            "Required field 'name' is missing",
+        )
+    )
+
+    vectors.append(
+        schema_negative(
+            "required_field_missing",
+            "A required bytes field is absent from a short TABLE. The codec "
+            "accepts the TABLE; the schema reader must reject the missing "
+            "required member.",
+            required_schema,
+            table_block(b""),
+            "Required field 'name' is missing",
+        )
+    )
+
+    overlong_root = table_block(data1_table(b"\x01\x02"))
+    vectors.append(
+        schema_negative(
+            "overlong_compact_u8",
+            "A u8 field encoded in two bytes. Compact integers must use the "
+            "shortest encoding, and encodings wider than the type are invalid.",
+            struct_schema([(0, "x", "u8")]),
+            overlong_root,
+            "longer",
+        )
+    )
+
+    wrong_align_root = table_block(data1_table(b"\x00" * 8))
+    vectors.append(
+        schema_negative(
+            "wrong_data_alignment",
+            "A u32 list encoded as DATA1 instead of DATA4. The codec accepts "
+            "the span; the schema reader must reject the array type.",
+            struct_schema([(0, "ids", "u32<..>")]),
+            wrong_align_root,
+            "Array type mismatch",
+        )
+    )
+
+    stride_leaf = data_block(b"\x00" * 8, DATA4, stride=8)
+    stride_root = table_block(
+        table_with_bodies([(LINKS, link_bytes(sha(stride_leaf), 1))])
+    )
+    vectors.append(
+        schema_negative(
+            "wrong_data_stride",
+            "A u32 list is stored in a DATA4 block with stride 8. The block is "
+            "codec-valid, but the schema expects stride 4.",
+            struct_schema([(0, "ids", "u32<..>")]),
+            stride_root,
+            "Expected stride 4, got 8",
+            [stride_leaf],
+        )
+    )
+
+    outlink_leaf = data_block(b"\x2a", DATA1, stride=1)
+    outlink_root = table_block(
+        table_with_bodies([(LINKS, link_bytes(sha(outlink_leaf), 1))])
+    )
+    vectors.append(
+        schema_negative(
+            "outlink_non_outlinkable",
+            "A u8 field is stored as a one-link outlink. A u8 cannot be "
+            "larger than 36 bytes, so it must stay embedded.",
+            struct_schema([(0, "x", "u8")]),
+            outlink_root,
+            "not outlinkable",
+            [outlink_leaf],
+        )
+    )
+
+    mismatch_root = table_block(data1_table(b"\x01"), struct_id=0x99)
+    vectors.append(
+        schema_negative(
+            "struct_id_mismatch",
+            "The root TABLE carries struct_id 0x99 while the schema declares "
+            "0x1234.",
+            struct_schema([(0, "x", "u8")], struct_id=0x1234),
+            mismatch_root,
+            "Struct ID mismatch",
+        )
+    )
+
+    count_leaf = data_block(b"\x01\x02", DATA1, stride=1)
+    count_root = table_block(
+        table_with_bodies([(LINKS, link_bytes(sha(count_leaf), 1))])
+    )
+    vectors.append(
+        schema_negative(
+            "outlink_count_mismatch",
+            "A one-link outlink says 1 element, but the target DATA1 block "
+            "contains 2. The link's stated element count must match the fetched "
+            "block.",
+            struct_schema([(0, "data", "bytes")]),
+            count_root,
+            "Expected 1 entries, got 2",
+            [count_leaf],
+        )
+    )
+
+    null_list_payload = entry(NULL, 2)
+    array_root = table_block(table_with_bodies([(TABLE, null_list_payload)]))
+    vectors.append(
+        schema_negative(
+            "table_array_null_element",
+            "A list-of-structs TABLE contains a NULL element. Lists of other "
+            "types MUST NOT have NULL entries.",
+            struct_schema(
+                [(0, "items", "Item<..>")],
+                structs={
+                    "Item": {
+                        "fields": [
+                            {"index": 0, "name": "x", "type": "u8", "required": False}
+                        ]
+                    }
+                },
+            ),
+            array_root,
+            "NULL field in TABLE-array",
+        )
+    )
 
     return vectors
 
@@ -1656,7 +2268,6 @@ def dag_vector(
     fanout: int,
     levels: int,
     graph_error: str | None,
-    schema: dict[str, t.Any] | None = None,
     extra: dict[str, t.Any] | None = None,
 ) -> dict[str, t.Any]:
     mapping = {sha(body): body for body in blocks}
@@ -1672,7 +2283,7 @@ def dag_vector(
     vector: dict[str, t.Any] = {
         "name": name,
         "description": description,
-        "schema": schema or SIMPLE_SCHEMA,
+        "level": "codec",
         "root_digest": sha(blocks[-1]).hex(),
         "store": store_hex(mapping),
         "fanout": fanout,
@@ -1723,7 +2334,6 @@ def gen_link_dag_bombs() -> list[dict[str, t.Any]]:
             fanout=8,
             levels=DESCENT_DEPTH_MAX,
             graph_error=None,
-            schema=U8_ARRAY_SCHEMA,
             extra={"leaf_count": 8**DESCENT_DEPTH_MAX},
         )
     )
@@ -1744,7 +2354,6 @@ def gen_link_dag_bombs() -> list[dict[str, t.Any]]:
             fanout=8,
             levels=ignored_levels,
             graph_error=ERR_DESCENT_EDGE,
-            schema=U8_ARRAY_SCHEMA,
         )
     )
 
@@ -1763,7 +2372,6 @@ def gen_link_dag_bombs() -> list[dict[str, t.Any]]:
             fanout=2,
             levels=2,
             graph_error=ERR_DESCENT_EDGE,
-            schema=U8_ARRAY_SCHEMA,
         )
     )
 
@@ -1808,7 +2416,6 @@ def gen_link_dag_bombs() -> list[dict[str, t.Any]]:
             fanout=2,
             levels=1,
             graph_error=ERR_COUNT,
-            schema=U8_ARRAY_SCHEMA,
         )
     )
 
@@ -1824,16 +2431,32 @@ def main() -> None:
     _require(len(max_nested_tables()) == SIZE_MAX, "unbounded nest must fill SIZE_MAX")
 
     pos = gen_positive()
-    neg = gen_negative()
+    pos_codec = [v for v in pos if v["level"] == "codec"]
+    pos_schema = [v for v in pos if v["level"] == "schema"]
+    neg_codec = gen_negative()
+    neg_schema = gen_negative_schema()
     bombs = gen_link_dag_bombs()
 
-    (OUTPUT_DIR / "positive.json").write_text(json.dumps(pos, indent=2) + "\n")
-    (OUTPUT_DIR / "negative.json").write_text(json.dumps(neg, indent=2) + "\n")
-    (OUTPUT_DIR / "link-dag-bomb.json").write_text(json.dumps(bombs, indent=2) + "\n")
+    outputs = {
+        "positive-codec.json": pos_codec,
+        "positive-schema.json": pos_schema,
+        "negative-codec.json": neg_codec,
+        "negative-schema.json": neg_schema,
+        "bombs.json": bombs,
+    }
+    for filename, vectors in outputs.items():
+        (OUTPUT_DIR / filename).write_text(json.dumps(vectors, indent=2) + "\n")
 
-    print(f"Generated {len(pos)} positive vectors -> vectors_json/positive.json")
-    print(f"Generated {len(neg)} negative vectors -> vectors_json/negative.json")
-    print(f"Generated {len(bombs)} link-DAG bombs -> vectors_json/link-dag-bomb.json")
+    for old_name in ("positive.json", "negative.json", "link-dag-bomb.json"):
+        old_path = OUTPUT_DIR / old_name
+        if old_path.exists():
+            old_path.unlink()
+
+    print(f"Generated {len(pos_codec)} codec positives -> positive-codec.json")
+    print(f"Generated {len(pos_schema)} schema positives -> positive-schema.json")
+    print(f"Generated {len(neg_codec)} codec negatives -> negative-codec.json")
+    print(f"Generated {len(neg_schema)} schema negatives -> negative-schema.json")
+    print(f"Generated {len(bombs)} link-DAG bombs -> bombs.json")
 
 
 if __name__ == "__main__":

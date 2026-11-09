@@ -20,11 +20,13 @@ from hashbuffers.schema import (
 
 from .conftest import (
     AllOptional,
+    ArrayStruct,
     Inner,
     Item,
     Outer,
     RequiredStruct,
     SimpleStruct,
+    decode,
 )
 
 
@@ -35,8 +37,7 @@ class TestSimpleStruct:
         assert decoded.x == 42
         assert decoded.y == -7
 
-    def test_inline_small_value(self):
-        """Small integers should be stored inline."""
+    def test_small_values(self):
         obj = SimpleStruct(x=5, y=3)
         decoded = SimpleStruct.decode(*obj.encode())
         assert decoded.x == 5
@@ -54,9 +55,6 @@ class TestSimpleStruct:
         assert decoded.y is None
 
 
-# --- Nested struct ---
-
-
 class TestNestedStruct:
     def test_roundtrip(self):
         obj = Outer(name=b"test", inner=Inner(value=42))
@@ -70,9 +68,6 @@ class TestNestedStruct:
         decoded = Outer.decode(*obj.encode())
         assert decoded.name == b"solo"
         assert decoded.inner is None
-
-
-# --- Deep nesting ---
 
 
 class Level0(HashBuffer):
@@ -103,9 +98,6 @@ class TestDeepNesting:
         assert decoded.child.child.tag == 999
 
 
-# --- Sparse index ---
-
-
 class SparseStruct(HashBuffer):
     first: int | None = Field(0, U8, required=False)
     # gap at 1..9
@@ -130,9 +122,6 @@ class TestSparseIndex:
             assert table.body[i].is_null()
 
 
-# --- Required fields ---
-
-
 class TestRequired:
     def test_encode_missing_required(self):
         obj = RequiredStruct()
@@ -155,42 +144,18 @@ class TestRequired:
         with pytest.raises(ValueError, match="Required field"):
             RequiredStruct.decode(*encoded)
 
+    def test_required_field_null_in_table(self):
+        """Required field explicitly NULL should raise."""
+        value = ec.Data(data=memoryview(b"\x00" * 4), stride=4, align=1)
+        table = ec.fit_struct([None, value])
+        with pytest.raises(ValueError, match="Required field"):
+            decode(RequiredStruct, table)
 
-# --- Equality and repr ---
-
-
-class TestEquality:
-    def test_equal(self):
-        a = SimpleStruct(x=1, y=2)
-        b = SimpleStruct(x=1, y=2)
-        assert a == b
-
-    def test_not_equal(self):
-        a = SimpleStruct(x=1, y=2)
-        b = SimpleStruct(x=1, y=3)
-        assert a != b
-
-    def test_repr(self):
-        obj = SimpleStruct(x=1, y=2)
-        r = repr(obj)
-        assert "SimpleStruct" in r
-        assert "x=1" in r
-
-
-# --- All-NULL struct ---
-
-
-class TestAllNull:
-    def test_all_none(self):
-        obj = AllOptional()
-        decoded = AllOptional.decode(*obj.encode())
-        assert decoded.a is None
-        assert decoded.b is None
-        assert decoded.c is None
-        assert decoded.d is None
-
-
-# --- Kitchen sink ---
+    def test_required_field_missing_from_short_table(self):
+        """Required field missing from a short TABLE should raise."""
+        table = ec.Table.empty()
+        with pytest.raises(ValueError, match="Required field"):
+            decode(RequiredStruct, table)
 
 
 class KitchenSink(HashBuffer):
@@ -245,14 +210,104 @@ class TestKitchenSink:
         assert decoded.tags is None
 
 
-# --- Duplicate field index ---
+class TestEquality:
+    def test_equal(self):
+        a = SimpleStruct(x=1, y=2)
+        b = SimpleStruct(x=1, y=2)
+        assert a == b
+
+    def test_not_equal(self):
+        a = SimpleStruct(x=1, y=2)
+        b = SimpleStruct(x=1, y=3)
+        assert a != b
+
+
+class TestAllNull:
+    def test_all_none(self):
+        obj = AllOptional()
+        decoded = AllOptional.decode(*obj.encode())
+        assert decoded.a is None
+        assert decoded.b is None
+        assert decoded.c is None
+        assert decoded.d is None
 
 
 def test_duplicate_index(store):
     """Two fields mapping to the same index."""
-
     with pytest.raises(ValueError, match="Duplicate field index"):
 
         class Dupe(HashBuffer):
             a: int | None = Field(0, U8)
             b: int | None = Field(0, U16)  # same index!
+
+
+class TestDecodeForwardCompat:
+    def test_extra_fields_ignored(self):
+        """TABLE with more entries than schema expects should still decode."""
+        data_x = ec.Data(data=memoryview(b"\x42\x00\x00\x00"), stride=4, align=1)
+        data_y = ec.Data(data=memoryview(b"\x07\x00"), stride=2, align=1)
+        table = ec.fit_struct([data_x, data_y, None, None, None])
+        decoded = decode(SimpleStruct, table)
+        assert decoded.x == 0x42
+        assert decoded.y == 7
+
+    def test_shorter_table_than_schema(self):
+        """TABLE shorter than schema: missing fields become None."""
+        data_x = ec.Data(data=memoryview(b"\x42\x00\x00\x00"), stride=4, align=1)
+        table = ec.fit_struct([data_x])
+        decoded = decode(SimpleStruct, table)
+        assert decoded.x == 0x42
+        assert decoded.y is None
+
+
+class TestDecodeErrors:
+    def test_wrong_block_type(self):
+        """Feed a DATA block where a TABLE is expected."""
+        data = ec.Data(data=memoryview(b"not a table"), stride=1, align=1)
+        with pytest.raises(ValueError, match="Expected .* block, got"):
+            decode(SimpleStruct, data)
+
+    def test_truncated_block(self):
+        """Truncated block data should fail."""
+        obj = SimpleStruct(x=42, y=1)
+        root, store = obj.encode()
+        with pytest.raises((ValueError, IOError, EOFError)):
+            SimpleStruct.decode(root[:4], store)
+
+    def test_wrong_data_alignment_rejected(self):
+        """A DATA1 array where `Array(U32)` (DATA4) is expected should fail."""
+        data = ec.Data(data=memoryview(b"wrong"), stride=1, align=1)
+        table_tree = ec.fit_struct([data])
+        with pytest.raises(ValueError, match="Array type mismatch"):
+            decode(ArrayStruct, table_tree)
+
+    def test_table_where_data_expected(self):
+        """A TABLE where a DATA array is expected should fail."""
+        inner = ec.Table.empty()
+        table_tree = ec.fit_struct([inner])
+        with pytest.raises(ValueError, match="Array type mismatch"):
+            decode(ArrayStruct, table_tree)
+
+
+class TestHashBufferInit:
+    def test_unknown_field_rejected(self):
+        class Simple(HashBuffer):
+            x: int | None = Field(0, U8)
+
+        with pytest.raises(ValueError, match="Unknown field"):
+            Simple(x=1, bogus=2)  # type: ignore[call-arg]
+
+    def test_not_equal_different_type(self):
+        class A(HashBuffer):
+            x: int | None = Field(0, U8)
+
+        a = A(x=1)
+        assert a.__eq__("not a hashbuffer") is NotImplemented
+
+
+class TestArrayTypeDispatch:
+    def test_unsupported_type_raises(self):
+        from hashbuffers.schema import Array
+
+        with pytest.raises(TypeError, match="Unsupported field type"):
+            Array(42)  # type: ignore[arg-type]

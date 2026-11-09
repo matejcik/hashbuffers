@@ -55,12 +55,6 @@ class TestBlockStore:
         assert len(first.blocks) == 1
         assert len(second.blocks) == 1
 
-    def test_extended_with_preserves_type(self):
-        class SubStore(ec.BlockStore):
-            pass
-
-        assert isinstance(SubStore().extended_with(ec.BlockStore()), SubStore)
-
 
 class TestBlockTree:
     def test_extended_with_merges_stores(self):

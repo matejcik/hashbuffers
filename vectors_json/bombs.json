@@ -2,21 +2,7 @@
   {
     "name": "table_link_dag_bomb",
     "description": "A 20-level chain of TABLE blocks. Each has 24 one-link LINKS entries, and every one of those links names the same child. The store holds 21 blocks. There are 4019988717840603673710821376 root-to-leaf paths. Every block is legal, counts match, and table nesting restarts on each fetch, so nothing but memoization by digest keeps the walk at 21 block reads. Each fan-out entry is its own LINKS span naming the same digest.",
-    "schema": {
-      "version": 1,
-      "root": "Root",
-      "structs": {
-        "Root": {
-          "fields": [
-            {
-              "index": 0,
-              "name": "x",
-              "type": "u8"
-            }
-          ]
-        }
-      }
-    },
+    "level": "codec",
     "root_digest": "25e05a8a723ac03fd5c1ed5899e7a486378f041c3415a10a5e46c747435a8456",
     "store": {
       "24781064f702555691e23203fe87031048cbdb12018efde486f096d18292e09f": "0320ffff028001",
@@ -50,21 +36,7 @@
   {
     "name": "links_dag_valid_max_depth",
     "description": "Five LINKS blocks with stored descent 4, 3, 2, 1, 0 (root first), fan-out 8, counts consistent, leaves a 1-byte DATA1 block. This is the deepest legal link tree (embedded budget 5 is not used; the root is itself a block, so it stores at most 4). 8**5 = 32768 paths over 6 blocks. A correct traverser accepts it and must still memoize.",
-    "schema": {
-      "version": 1,
-      "root": "Root",
-      "structs": {
-        "Root": {
-          "fields": [
-            {
-              "index": 0,
-              "name": "data",
-              "type": "u8[]"
-            }
-          ]
-        }
-      }
-    },
+    "level": "codec",
     "root_digest": "fe58e9323f1480177f3b2df2daf5828775629350b4dc9318e93062d42cb5743e",
     "store": {
       "94e3d97156f7dec33fa6858989965ba20424a4dd788129bb58fd7948d48851c0": "0180010011",
@@ -84,21 +56,7 @@
   {
     "name": "links_dag_depth_ignored",
     "description": "10 LINKS blocks, every one storing descent 4 (the maximum that fits in a header), fan-out 8, limits consistent (8**10 = 1073741824, which still fits in u32). Each block is legal alone. The first hop is illegal: a child must store a descent strictly below its parent's 4, and this child stores 4. A traverser that skips that comparison and does not memoize performs 1073741824 fetches.",
-    "schema": {
-      "version": 1,
-      "root": "Root",
-      "structs": {
-        "Root": {
-          "fields": [
-            {
-              "index": 0,
-              "name": "data",
-              "type": "u8[]"
-            }
-          ]
-        }
-      }
-    },
+    "level": "codec",
     "root_digest": "e1c1cfface5d97e259376980101b2edffa3569a22c1014d0f7cbce12d23b16bf",
     "store": {
       "94e3d97156f7dec33fa6858989965ba20424a4dd788129bb58fd7948d48851c0": "0180010011",
@@ -122,21 +80,7 @@
   {
     "name": "links_descent_exceeded_by_one",
     "description": "Two LINKS blocks, both storing descent 1, the upper one pointing at the lower, the lower pointing at a DATA1 leaf. Both blocks are legal alone (a descent-1 block may point straight at leaves). On the hop, the parent allows a child descent of at most 0. The child stores 1, exactly one more. stored_descent_exceeded_by_one is the matching in-block off-by-one (a header that says 5).",
-    "schema": {
-      "version": 1,
-      "root": "Root",
-      "structs": {
-        "Root": {
-          "fields": [
-            {
-              "index": 0,
-              "name": "data",
-              "type": "u8[]"
-            }
-          ]
-        }
-      }
-    },
+    "level": "codec",
     "root_digest": "4a5f8f1bcf7f36230f5c2d269ecb73904ba72d64035e25d68e0c09e730144fa0",
     "store": {
       "94e3d97156f7dec33fa6858989965ba20424a4dd788129bb58fd7948d48851c0": "0180010011",
@@ -152,21 +96,7 @@
   {
     "name": "table_outlink_chain",
     "description": "1024 distinct TABLE blocks, each a single link to the next, ending at a one-byte table. Counts match and every block is legal. Table nesting restarts at 16 on every fetch, so the nesting countdown does not stop this walk. A reader that recurses into links uses 1024 frames and overflows a 1000-frame stack. There is only one path, so naive_block_validations is 1; recursive_depth is the stack cost. A safe reader keeps an explicit path and can drop the block bytes after each step. This is not a hash cycle; a block cannot contain its own SHA-256.",
-    "schema": {
-      "version": 1,
-      "root": "Root",
-      "structs": {
-        "Root": {
-          "fields": [
-            {
-              "index": 0,
-              "name": "x",
-              "type": "u8"
-            }
-          ]
-        }
-      }
-    },
+    "level": "codec",
     "root_digest": "6105c47e00920f5b6aa4ba69984123dcf69c3e9d233010dcb13f536fe70f3b79",
     "store": {
       "24781064f702555691e23203fe87031048cbdb12018efde486f096d18292e09f": "0320ffff028001",
@@ -1204,21 +1134,7 @@
   {
     "name": "links_huge_limit",
     "description": "A legal LINKS block: two links, limits 0xfffffffe and 0xffffffff, both naming a 1-byte DATA1 leaf, descent 0. The first stated count is 4294967294 and the leaf's element count is 1. The mismatch is only visible after the fetch. A reader that allocates the stated count before comparing it to the block will exhaust memory on a header that passed every in-block check.",
-    "schema": {
-      "version": 1,
-      "root": "Root",
-      "structs": {
-        "Root": {
-          "fields": [
-            {
-              "index": 0,
-              "name": "data",
-              "type": "u8[]"
-            }
-          ]
-        }
-      }
-    },
+    "level": "codec",
     "root_digest": "ee684d82026f40c888151712dff96cd7851bb0963c43e601b9e6095722ae4355",
     "store": {
       "94e3d97156f7dec33fa6858989965ba20424a4dd788129bb58fd7948d48851c0": "0180010011",

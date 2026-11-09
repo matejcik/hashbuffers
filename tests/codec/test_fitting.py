@@ -5,11 +5,10 @@ first (nesting depth and oversized members), then outlink the largest member unt
 the `TABLE` fits in one block.
 """
 
-import typing as t
-
 import pytest
 
 from hashbuffers import codec as ec
+from hashbuffers.data_model.primitive import U8
 
 
 def data(size: int, align: int = 1, fill: int = 0) -> ec.Data:
@@ -171,8 +170,24 @@ class TestOutlinkedBlock:
         outlink = ec.OutlinkedBlock.outlink(block)
         assert outlink.block_bytes == block.encode()
 
-    def test_outlink_empty_array_is_rejected(self):
-        """wire-format-codec.md § Link arrays: linking to a zero-length array is
-        prohibited, so an empty array must be embedded instead."""
-        with pytest.raises(ValueError):
-            ec.OutlinkedBlock.outlink(ec.Table.empty())
+
+class TestDepthComputation:
+    def test_all_data_struct_depth_is_zero(self):
+        tree = ec.fit_struct([U8.encode(1).root])
+        assert isinstance(tree.root, ec.Table)
+        assert tree.root.depth == 0
+
+    def test_nested_table_depth(self):
+        inner = ec.Table(depth=0, slots=[ec.Slot.new(U8.encode(1).root)])
+        tree = ec.fit_struct([inner, U8.encode(2).root])
+        assert isinstance(tree.root, ec.Table)
+        assert tree.root.depth == 1
+
+
+class TestFitTableSize:
+    def test_fit_table_accounts_for_vtable(self):
+        elems: list[ec.Array] = [data(1) for _ in range(4000)]
+        tree = ec.fit_table(elems)
+        assert tree.root.byte_size() <= ec.SIZE_MAX
+        # the rest of the elements are left for the next table
+        assert elems

@@ -1,7 +1,5 @@
 """Unit tests for data_model.primitive — PrimitiveInt, PrimitiveFloat."""
 
-from re import I
-
 import pytest
 
 from hashbuffers import codec as ec

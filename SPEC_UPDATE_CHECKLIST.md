@@ -81,20 +81,20 @@ Map spec changes to test files:
 
 | Spec area | Test files |
 |---|---|
-| Block encoding/structure | `tests/codec/test_block.py`, `tests/codec/test_table.py`, `tests/codec/test_slots.py`, `tests/codec/test_data.py`, `tests/codec/test_links.py` |
-| Block metadata | `tests/codec/test_metadata.py` |
-| Primitives | `tests/codec/test_primitives.py`, `tests/data_model/test_primitive.py` |
+| Block encoding/structure | `tests/codec/test_entries.py`, `tests/codec/test_table.py`, `tests/codec/test_data.py`, `tests/codec/test_links.py` |
+| Block metadata | split across `tests/codec/test_data.py`, `tests/codec/test_table.py`, `tests/codec/test_links.py` |
+| Primitives | `tests/codec/test_entries.py`, `tests/data_model/test_primitive.py` |
 | Alignment / padding | `tests/test_util.py`, `tests/codec/test_fitting.py` |
 | Table fitting | `tests/codec/test_fitting.py` |
 | Block store / hashing | `tests/codec/test_store.py` |
-| Arrays (building) | `tests/arrays/test_build.py`, `tests/arrays/test_helpers.py`, `tests/arrays/test_linktree_reduce.py` |
-| Arrays (reading) | `tests/arrays/test_tree_array.py`, `tests/arrays/test_bytestring_array.py`, `tests/arrays/test_table_array.py` |
+| Arrays (building) | `tests/arrays/test_build.py`, `tests/arrays/test_linktree_reduce.py` |
+| Arrays (reading) | `tests/arrays/test_tree_array.py`, `tests/arrays/test_linktree.py` |
 | Link trees | `tests/arrays/test_linktree.py`, `tests/arrays/test_linktree_reduce.py` |
 | Data model types | `tests/data_model/test_*.py` |
 | Schema DSL | `tests/schema/test_*.py` |
-| Schema JSON | `tests/test_schema_json.py` |
-| Trezor bridge | `tests/test_trezorproto.py` |
-| Inspector / CLI | `tests/test_inspector.py`, `tests/test_main.py` |
+| Schema JSON | `tests/tools/test_schema_json.py` |
+| Trezor bridge | `tests/tools/test_trezorproto.py` |
+| Inspector / CLI | `tests/tools/test_inspector.py`, `tests/tools/test_main.py` |
 
 ### Update tests
 
@@ -111,8 +111,9 @@ uv run python vectors_json/generate_vectors.py
 ```
 
 - [ ] Update `vectors_json/generate_vectors.py` if vector generation logic needs changes
-- [ ] Regenerate `vectors_json/positive.json`, `negative.json`, and `link-dag-bomb.json`
-- [ ] Verify vectors pass: `uv run pytest tests/test_vectors_json.py -v`
+- [ ] Regenerate `vectors_json/positive-codec.json`, `positive-schema.json`,
+      `negative-codec.json`, `negative-schema.json`, and `bombs.json`
+- [ ] Verify vectors pass: `uv run pytest tests/test_vectors_codec.py tests/test_vectors_schema.py -v`
 
 ## 6. Verify everything
 
@@ -129,7 +130,7 @@ make test
 make coverage
 ```
 
-- [ ] `make style` passes (black, isort, pyright — ignore black's 3.14 warning)
+- [ ] `make style` passes (ruff check, ruff format, pyright)
 - [ ] `make test` passes (all tests green, coverage >= 80%)
 - [ ] No pyright type errors introduced
 

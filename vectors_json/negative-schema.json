@@ -1,0 +1,251 @@
+[
+  {
+    "name": "required_field_null",
+    "description": "A required bytes field is NULL. The codec accepts the TABLE; the schema reader must reject the missing required member.",
+    "level": "schema",
+    "schema": {
+      "version": 1,
+      "root": "Root",
+      "structs": {
+        "Root": {
+          "fields": [
+            {
+              "index": 0,
+              "name": "name",
+              "type": "bytes"
+            },
+            {
+              "index": 1,
+              "name": "value",
+              "type": "u32"
+            }
+          ]
+        }
+      }
+    },
+    "root_digest": "0adaf92308715e31338e00dd0a00b4967666e6bc13ce8458ed6d66c857cbb6d3",
+    "store": {
+      "0adaf92308715e31338e00dd0a00b4967666e6bc13ce8458ed6d66c857cbb6d3": "0820ffff040004c02a000000"
+    },
+    "error": "Required field 'name' is missing"
+  },
+  {
+    "name": "required_field_missing",
+    "description": "A required bytes field is absent from a short TABLE. The codec accepts the TABLE; the schema reader must reject the missing required member.",
+    "level": "schema",
+    "schema": {
+      "version": 1,
+      "root": "Root",
+      "structs": {
+        "Root": {
+          "fields": [
+            {
+              "index": 0,
+              "name": "name",
+              "type": "bytes"
+            },
+            {
+              "index": 1,
+              "name": "value",
+              "type": "u32"
+            }
+          ]
+        }
+      }
+    },
+    "root_digest": "145b431a299ad3d7c6cf1fe80f378541dfe07323c0c7addc506a731c6c48c382",
+    "store": {
+      "145b431a299ad3d7c6cf1fe80f378541dfe07323c0c7addc506a731c6c48c382": "0020ffff"
+    },
+    "error": "Required field 'name' is missing"
+  },
+  {
+    "name": "overlong_compact_u8",
+    "description": "A u8 field encoded in two bytes. Compact integers must use the shortest encoding, and encodings wider than the type are invalid.",
+    "level": "schema",
+    "schema": {
+      "version": 1,
+      "root": "Root",
+      "structs": {
+        "Root": {
+          "fields": [
+            {
+              "index": 0,
+              "name": "x",
+              "type": "u8"
+            }
+          ]
+        }
+      }
+    },
+    "root_digest": "0668149e67dd06b3f6c0078b597d88787afe8cbb41efd36ec58cb842bd96e368",
+    "store": {
+      "0668149e67dd06b3f6c0078b597d88787afe8cbb41efd36ec58cb842bd96e368": "0420ffff02800102"
+    },
+    "error": "longer"
+  },
+  {
+    "name": "wrong_data_alignment",
+    "description": "A u32 list encoded as DATA1 instead of DATA4. The codec accepts the span; the schema reader must reject the array type.",
+    "level": "schema",
+    "schema": {
+      "version": 1,
+      "root": "Root",
+      "structs": {
+        "Root": {
+          "fields": [
+            {
+              "index": 0,
+              "name": "ids",
+              "type": "u32<..>"
+            }
+          ]
+        }
+      }
+    },
+    "root_digest": "17a2c251a250fd459d773858ee94a8c3d7271f47d1f0e508f7fd994d90fee127",
+    "store": {
+      "17a2c251a250fd459d773858ee94a8c3d7271f47d1f0e508f7fd994d90fee127": "0a20ffff02800000000000000000"
+    },
+    "error": "Array type mismatch"
+  },
+  {
+    "name": "wrong_data_stride",
+    "description": "A u32 list is stored in a DATA4 block with stride 8. The block is codec-valid, but the schema expects stride 4.",
+    "level": "schema",
+    "schema": {
+      "version": 1,
+      "root": "Root",
+      "structs": {
+        "Root": {
+          "fields": [
+            {
+              "index": 0,
+              "name": "ids",
+              "type": "u32<..>"
+            }
+          ]
+        }
+      }
+    },
+    "root_digest": "749e95ea306fb8aa32f4377c799ad02d89f5570762ac6f2edd2641879c3d0922",
+    "store": {
+      "9df779394795030ce5ac27aba5e6df2cc4b1e630f338f006a9b07047e4cfb9af": "08c008000000000000000000",
+      "749e95ea306fb8aa32f4377c799ad02d89f5570762ac6f2edd2641879c3d0922": "2820ffff024000009df779394795030ce5ac27aba5e6df2cc4b1e630f338f006a9b07047e4cfb9af01000000"
+    },
+    "error": "Expected stride 4, got 8"
+  },
+  {
+    "name": "outlink_non_outlinkable",
+    "description": "A u8 field is stored as a one-link outlink. A u8 cannot be larger than 36 bytes, so it must stay embedded.",
+    "level": "schema",
+    "schema": {
+      "version": 1,
+      "root": "Root",
+      "structs": {
+        "Root": {
+          "fields": [
+            {
+              "index": 0,
+              "name": "x",
+              "type": "u8"
+            }
+          ]
+        }
+      }
+    },
+    "root_digest": "928637e71e650a968c6afdf28710aba48fa2638e8fc538145aca27a79987b7de",
+    "store": {
+      "f8e230c60b90ee141cc88b61f66eb16aa5797acba713993c4f39aa86dcafa73c": "018001002a",
+      "928637e71e650a968c6afdf28710aba48fa2638e8fc538145aca27a79987b7de": "2820ffff02400000f8e230c60b90ee141cc88b61f66eb16aa5797acba713993c4f39aa86dcafa73c01000000"
+    },
+    "error": "not outlinkable"
+  },
+  {
+    "name": "struct_id_mismatch",
+    "description": "The root TABLE carries struct_id 0x99 while the schema declares 0x1234.",
+    "level": "schema",
+    "schema": {
+      "version": 1,
+      "root": "Root",
+      "structs": {
+        "Root": {
+          "fields": [
+            {
+              "index": 0,
+              "name": "x",
+              "type": "u8"
+            }
+          ],
+          "struct_id": 4660
+        }
+      }
+    },
+    "root_digest": "b5ab85e21b4c97cb3d66aaf61f57af91a62caaf01bfef1bba076754fd082ffe7",
+    "store": {
+      "b5ab85e21b4c97cb3d66aaf61f57af91a62caaf01bfef1bba076754fd082ffe7": "03209900028001"
+    },
+    "error": "Struct ID mismatch"
+  },
+  {
+    "name": "outlink_count_mismatch",
+    "description": "A one-link outlink says 1 element, but the target DATA1 block contains 2. The link's stated element count must match the fetched block.",
+    "level": "schema",
+    "schema": {
+      "version": 1,
+      "root": "Root",
+      "structs": {
+        "Root": {
+          "fields": [
+            {
+              "index": 0,
+              "name": "data",
+              "type": "bytes"
+            }
+          ]
+        }
+      }
+    },
+    "root_digest": "730907ee77d01307f8f8078c49c7c5b54ba5267ab32234681884b1ceb9e2fc5d",
+    "store": {
+      "39eb2ef08326cf38541d553e223d7b9273d0e9e55079cb2850299a34f2ad35af": "028001000102",
+      "730907ee77d01307f8f8078c49c7c5b54ba5267ab32234681884b1ceb9e2fc5d": "2820ffff0240000039eb2ef08326cf38541d553e223d7b9273d0e9e55079cb2850299a34f2ad35af01000000"
+    },
+    "error": "Expected 1 entries, got 2"
+  },
+  {
+    "name": "table_array_null_element",
+    "description": "A list-of-structs TABLE contains a NULL element. Lists of other types MUST NOT have NULL entries.",
+    "level": "schema",
+    "schema": {
+      "version": 1,
+      "root": "Root",
+      "structs": {
+        "Item": {
+          "fields": [
+            {
+              "index": 0,
+              "name": "x",
+              "type": "u8",
+              "required": false
+            }
+          ]
+        },
+        "Root": {
+          "fields": [
+            {
+              "index": 0,
+              "name": "items",
+              "type": "Item<..>"
+            }
+          ]
+        }
+      }
+    },
+    "root_digest": "1ae63ec5c1b0764d0c4fb8091c3830e091342bf149411ad8ec57d58e1e2be716",
+    "store": {
+      "1ae63ec5c1b0764d0c4fb8091c3830e091342bf149411ad8ec57d58e1e2be716": "0620ffff022000000200"
+    },
+    "error": "NULL field in TABLE-array"
+  }
+]

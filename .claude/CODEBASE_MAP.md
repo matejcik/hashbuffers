@@ -54,33 +54,39 @@ schema-derived values before decode (`DataArrayType.configure` sets `Data.stride
 
 Run `uv run pytest tests/ -v`; per-module coverage mapping is in [CLAUDE.md](../CLAUDE.md).
 
-- `tests/codec/` — dedicated suite for `codec.py`: `test_data.py`, `test_table.py`,
-  `test_links.py`, `test_slots.py`, `test_block.py`, `test_metadata.py`,
-  `test_primitives.py`, `test_fitting.py`, `test_store.py`.
-- `tests/data_model/` — `test_fixed_array_type.py`, `test_bytestring_type.py`,
-  `test_var_array_types.py`, `test_primitive.py`, `test_struct.py`, `test_adapter.py`.
-- `tests/schema/` — DSL encode/decode, adapters, arrays, laziness, `STRUCT_ID`, and
-  `test_spec_gaps.py` (one `xfail(strict=True)` for the `inline` encode gap, plus a
-  passing outlink-rejection test).
-- `tests/arrays/` — `test_build.py`, `test_bytestring_array.py`, `test_table_array.py`,
-  `test_linktree.py`, `test_tree_array.py`, `test_helpers.py`,
+- `tests/codec/` — dedicated suite for `codec.py`: `test_entries.py`,
+  `test_data.py`, `test_table.py`, `test_links.py`, `test_fitting.py`,
+  `test_store.py`.
+- `tests/data_model/` — `test_primitive.py`, `test_fixed_array_type.py`,
+  `test_array_types.py`, `test_struct.py`, `test_lazy.py`.
+- `tests/schema/` — `test_structs.py`, `test_lists.py`, `test_scalars.py`,
+  `test_inline.py` (one `xfail(strict=True)` for the `inline` encode gap),
+  `test_struct_id.py`, `test_outlinks.py`, `test_lazy.py`.
+- `tests/arrays/` — `test_build.py`, `test_linktree.py`, `test_tree_array.py`,
   `test_linktree_reduce.py`.
-- Top level: `test_schema_json.py`, `test_trezorproto.py`, `test_util.py`,
-  `test_main.py`, `test_vectors_json.py`.
+- `tests/tools/` — `test_inspector.py`, `test_main.py`, `test_schema_json.py`,
+  `test_trezorproto.py`.
+- Top level: `test_util.py`, `test_vectors_codec.py`, `test_vectors_schema.py`,
+  `vector_helpers.py`.
 
-**Vectors (`vectors_json/`).** `generate_vectors.py` writes `positive.json`,
-`negative.json`, and `link-dag-bomb.json`. `tests/test_vectors_json.py` decodes 29/31
-positive vectors to their recorded `message`, rejects all 42 negative vectors, and checks
-all 6 bomb vectors' `unique_blocks` and `naive_block_validations`. Eight vectors have
-stale or mismatched `schema` fields and are `xfail(strict=True)`; see
-[KNOWN_ISSUES.md](../KNOWN_ISSUES.md) § 5.
+**Vectors (`vectors_json/`).** `generate_vectors.py` writes five corpora:
+`positive-codec.json` (24 hand-built codec vectors), `positive-schema.json`
+(34 schema vectors), `negative-codec.json` (47 codec/graph negatives),
+`negative-schema.json` (9 schema-level negatives), and `bombs.json` (6 link-DAG
+bombs). `tests/test_vectors_codec.py` and `tests/test_vectors_schema.py` split
+the tests by level; `tests/tools/test_inspector.py` smoke-checks the inspector on
+every block in every corpus. The only remaining `xfail` is the `inline` encode gap;
+see [KNOWN_ISSUES.md](../KNOWN_ISSUES.md) § 1.
 
 ## C single-block codec (`c/`)
 
 Reader and builder for one block, separate from the Python codec.
 `hashbuf_types.h` holds the little-endian and `may_alias` helpers, compact-integer
 memcpy, block overlay, per-array views, and the `hashbuf_array` union.
-`hashbuf_read.c` validates and opens one block or embedded array;
+`hashbuf_read.c` validates and opens one block or embedded array.
+`hashbuf_*_open` runs the spec checks; `hashbuf_*_open_trusted` checks only the
+bounds needed to touch those bytes and calls the host `hashbuf_panic` (noreturn)
+when a bound fails.
 `hashbuf_build.c` encodes a data, links, or table block. No block store, link
 following, or array splitting. `make test` builds and runs `test_hashbuf`;
 `make sanitize` runs it under ASan/UBSan.

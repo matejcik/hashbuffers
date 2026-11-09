@@ -1,7 +1,8 @@
 # Block Inspector
 
-A CLI tool for inspecting hashbuffers wire format blocks. It decodes the internal
-structure of encoded blocks and displays their contents in human-readable or JSON form.
+A CLI tool for inspecting hashbuffers wire format blocks. It decodes one block —
+a 4-byte header plus an array payload — and displays its structure in
+human-readable or JSON form.
 
 Accepts invalid/truncated blocks and decodes as much as possible, reporting errors
 inline.
@@ -10,13 +11,13 @@ inline.
 
 ```bash
 # As a module
-python3 -m hashbuffers [--json] <block> [<block> ...]
+uv run python -m hashbuffers [--json] <block> [<block> ...]
 
-# As an entry point (if installed)
-hashbuffers [--json] <block> [<block> ...]
+# As an entry point
+uv run hashbuffers [--json] <block> [<block> ...]
 
 # From stdin (auto-detects hex, base64, or raw binary)
-echo '<hex>' | python3 -m hashbuffers [--json]
+echo '<hex>' | uv run hashbuffers [--json]
 ```
 
 ## Input formats
@@ -28,35 +29,51 @@ treating the input as raw binary.
 
 ## Options
 
-- `--json` &mdash; output as JSON instead of human-readable text.
+- `--json` — output as JSON instead of human-readable text.
+- `--max-depth N` — how many levels of embedded TABLEs and LINKS arrays to descend
+  into (default: `NESTING_DEPTH_MAX`, currently 16).
 
 ## Output
 
 ### Human-readable (default)
 
 ```
-TABLE block (14 bytes)
-  vtable (2 entries):
-    [0] BLOCK offset=8
-    [1] INLINE value=7
-  sub-block at vtable[0]:
-    TABLE block (6 bytes)
-      vtable (1 entries):
-        [0] INLINE value=99
-      heap (0 bytes):
-  heap (12 bytes): 060001006380
+TABLE block (content 8 bytes)
+  struct_id: 65535
+  depth: 16
+  slots (2):
+    [0] TABLE value=4 length=3
+      TABLE:
+        depth: 15
+        slots (1):
+          [0] DATA1 value=2 length=1 align=1 stride=1 data=63
+    [1] DATA1 value=7 length=1 align=1 stride=1 data=07
 ```
 
-Sub-blocks embedded in TABLE BLOCK entries are recursively inspected and shown inline.
+A TABLE's slots are shown with their entry type, stored `value`, body length, and
+decoded metadata. Nested TABLEs and LINKS arrays are shown recursively below the
+slot.
 
-For invalid blocks, errors appear at the end of the block's output:
+LINKS arrays show their leaf type, descent depth, element count, and links:
 
 ```
-TABLE block (44 bytes)
-  vtable (1 entries):
-    [0] LINK offset=6 digest=0000000000000000... limit=1
-  heap (76 bytes): 000000...
-  ERROR: Validation: Offset 6 is not 4-aligned
+LINKS block (content 72 bytes)
+  descent_depth: 4
+  leaf_type: DATA1
+  elem_count: 8192
+  links (2):
+    [0] digest=c682...b6c6 limit=4096
+    [1] digest=c682...b6c6 limit=8192
+```
+
+DATA blocks show the metadata from the block header:
+
+```
+DATA block (content 8 bytes)
+  align: 4
+  stride: 4
+  elem_count: 2
+  data: 0100000002000000
 ```
 
 ### JSON (`--json`)
@@ -64,55 +81,69 @@ TABLE block (44 bytes)
 ```json
 {
   "block_type": "TABLE",
-  "size": 14,
-  "vtable": [
-    "BLOCK offset=8",
-    "INLINE value=7"
-  ],
-  "sub_blocks": [[0, {"block_type": "TABLE", "size": 6, "...": "..."}]],
-  "heap": "060001006380"
+  "size": 8,
+  "struct_id": 65535,
+  "depth": 16,
+  "slots": [
+    {
+      "type": "TABLE",
+      "value": 4,
+      "length": 3,
+      "nested": {
+        "type": "TABLE",
+        "depth": 15,
+        "slots": [
+          {
+            "type": "DATA1",
+            "value": 2,
+            "length": 1,
+            "align": 1,
+            "stride": 1,
+            "data": "63"
+          }
+        ]
+      }
+    },
+    {
+      "type": "DATA1",
+      "value": 7,
+      "length": 1,
+      "align": 1,
+      "stride": 1,
+      "data": "07"
+    }
+  ]
 }
 ```
 
 Errors appear as an `"error"` key in the JSON object.
 
-## Vtable entry types
+## Slot types
 
-The inspector displays vtable entries according to their type:
+The inspector displays TABLE slots according to their entry type:
 
 | Type | Display |
 |------|---------|
 | `NULL` | `NULL` |
-| `INLINE` | `INLINE value=N` (shows signed interpretation if different) |
-| `DIRECT4` | `DIRECT4 offset=N data=HHHHHHHH` |
-| `DIRECT8` | `DIRECT8 offset=N data=HHHHHHHHHHHHHHHH` |
-| `BLOCK` | `BLOCK offset=N` (sub-block shown recursively below) |
-| `LINK` | `LINK offset=N digest=...  limit=N` |
-
-Reserved entry types (`0b110`, `0b111`) cause vtable decoding to fail.
-
-## DATA blocks
-
-DATA blocks show the `elem_info` fields parsed from the block header:
-
-```
-DATA block (16 bytes)
-  elem_size: 4
-  elem_align: 4
-  elem_count: 3
-  data: 0a000000140000001e000000
-```
+| `DATA1` / `DATA2` / `DATA4` | `DATA4 value=N length=N align=N stride=N data=...` |
+| `TABLE` | `TABLE value=N length=N` (nested structure shown recursively below) |
+| `LINKS` | `LINKS value=N length=N` (nested links shown recursively below) |
 
 ## Error tolerance
 
 The inspector tries to show as much structure as possible even for invalid blocks:
 
-- **Reserved header bit set**: patched out, block parsed normally, `[RESERVED BIT SET]`
-  shown in the header line.
-- **Unknown vtable entry types**: displayed as `UNKNOWN(type=N)`, rest of vtable parsed
-  normally.
-- **Truncated blocks**: header info shown, then `ERROR: Truncated: declared size N, got M bytes`.
-- **Validation failures**: full structure shown, then `ERROR: Validation: ...` at the end.
+- **Too short**: fewer than 4 bytes, `ERROR: Too short ...`.
+- **Truncated blocks**: header info shown, then
+  `ERROR: Truncated: declared content size N, got M bytes`, plus the raw payload.
+- **Oversized blocks**: `ERROR: Block size N exceeds 8192`, plus the raw payload.
+- **Not a block type**: e.g. a `NULL` block, `ERROR: Not a block type: NULL`.
+- **Decode failures** (reserved metadata bits, malformed TABLE/LINKS): the header is
+  shown with `aux` and `raw`, then `ERROR: ...`.
+- **Validation failures**: the full structure is shown, then
+  `ERROR: Validation: ...` at the end.
+- **Trailing bytes**: shown as `trailing: N`.
+- **Deep nesting**: descent stops at `max_depth` with a `max depth N reached` note.
 
 ## Extracting blocks from test vectors with jq
 
@@ -131,13 +162,13 @@ jq -r '.[] | select(.name == "large_data_outlink") | .store | to_entries[].value
 
 # Pipe directly into the inspector
 jq -r '.[] | select(.name == "nested_struct") | .store[.root_digest]' vectors_json/positive.json \
-  | xargs python3 -m hashbuffers
+  | xargs uv run hashbuffers
 ```
 
 ## Implementation
 
-- `src/hashbuffers/inspector.py` &mdash; inspection logic, reuses codec's
-  `_decode_without_validation()` for parsing and runs `validate()` separately to
-  report errors without aborting.
-- `src/hashbuffers/__main__.py` &mdash; CLI argument parsing and input decoding.
+- `src/hashbuffers/inspector.py` — inspection logic. Parses the block header,
+  decodes the body with `_decode_without_validation()`, displays the structure, then
+  runs `validate()` separately so invalid blocks still show their contents.
+- `src/hashbuffers/__main__.py` — CLI argument parsing and input decoding.
 - Entry point registered in `pyproject.toml` as `hashbuffers`.

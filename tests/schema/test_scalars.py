@@ -1,13 +1,22 @@
-"""Tests for adapter types: Bool, String, EnumType."""
+"""Tests for scalar schema types: integers, floats, enums, bools, strings."""
 
+import math
 import typing as t
 from enum import IntEnum
 
 import pytest
 
+from hashbuffers.data_model.adapter import AdapterCodec, AdapterFieldType
+from hashbuffers.data_model.array import BytestringType, TableArrayType
 from hashbuffers.schema import (
+    F32,
+    F64,
+    I8,
+    I16,
+    I64,
     U8,
     U16,
+    U64,
     Array,
     Bool,
     EnumType,
@@ -16,7 +25,119 @@ from hashbuffers.schema import (
     String,
 )
 
-# --- IntEnum support ---
+
+class SignedEdges(HashBuffer):
+    i8_min: int | None = Field(0, I8, required=False)
+    i8_max: int | None = Field(1, I8, required=False)
+    i16_min: int | None = Field(2, I16, required=False)
+    i64_big: int | None = Field(3, I64, required=False)
+
+
+class UnsignedEdges(HashBuffer):
+    u8_max: int | None = Field(0, U8, required=False)
+    u64_max: int | None = Field(1, U64, required=False)
+
+
+class FloatStruct(HashBuffer):
+    f64_val: float | None = Field(0, F64, required=False)
+    f32_val: float | None = Field(1, F32, required=False)
+
+
+class TestIntegerBoundaries:
+    def test_i8_extremes(self):
+        obj = SignedEdges(i8_min=-128, i8_max=127)
+        decoded = SignedEdges.decode(*obj.encode())
+        assert decoded.i8_min == -128
+        assert decoded.i8_max == 127
+
+    def test_i16_min(self):
+        obj = SignedEdges(i16_min=-32768)
+        decoded = SignedEdges.decode(*obj.encode())
+        assert decoded.i16_min == -32768
+
+    def test_i64_large_negative(self):
+        obj = SignedEdges(i64_big=-(2**63))
+        decoded = SignedEdges.decode(*obj.encode())
+        assert decoded.i64_big == -(2**63)
+
+    def test_u8_255(self):
+        obj = UnsignedEdges(u8_max=255)
+        decoded = UnsignedEdges.decode(*obj.encode())
+        assert decoded.u8_max == 255
+
+    def test_u64_max(self):
+        obj = UnsignedEdges(u64_max=2**64 - 1)
+        decoded = UnsignedEdges.decode(*obj.encode())
+        assert decoded.u64_max == 2**64 - 1
+
+
+class TestFloatEncoding:
+    def test_f64_roundtrip(self):
+        f64_val = 3.14159265358979
+        obj = FloatStruct(f64_val=f64_val)
+        decoded = FloatStruct.decode(*obj.encode())
+        assert decoded.f64_val == f64_val
+
+    def test_f32_roundtrip(self):
+        f32_val = 2.5
+        obj = FloatStruct(f32_val=f32_val)
+        decoded = FloatStruct.decode(*obj.encode())
+        assert decoded.f32_val == f32_val
+
+    def test_negative_zero(self):
+        obj = FloatStruct(f64_val=-0.0)
+        decoded = FloatStruct.decode(*obj.encode())
+        assert decoded.f64_val is not None
+        assert decoded.f64_val == 0.0
+        assert math.copysign(1, decoded.f64_val) == -1.0
+
+    def test_infinity(self):
+        obj = FloatStruct(f64_val=float("inf"))
+        decoded = FloatStruct.decode(*obj.encode())
+        assert decoded.f64_val == float("inf")
+
+    def test_negative_infinity(self):
+        obj = FloatStruct(f64_val=float("-inf"))
+        decoded = FloatStruct.decode(*obj.encode())
+        assert decoded.f64_val == float("-inf")
+
+    def test_nan(self):
+        obj = FloatStruct(f64_val=float("nan"))
+        decoded = FloatStruct.decode(*obj.encode())
+        assert decoded.f64_val is not None
+        assert math.isnan(decoded.f64_val)
+
+
+class TestOutOfRange:
+    def test_u8_large_value(self):
+        class S(HashBuffer):
+            v: int | None = Field(0, U8)
+
+        with pytest.raises(OverflowError):
+            S(v=0x1_0000).encode()
+
+    def test_u8_negative(self):
+        """Negative value for unsigned type overflows."""
+
+        class S(HashBuffer):
+            v: int | None = Field(0, U8)
+
+        with pytest.raises(OverflowError):
+            S(v=-1).encode()
+
+    def test_i8_large_positive(self):
+        class S(HashBuffer):
+            v: int | None = Field(0, I8)
+
+        with pytest.raises(OverflowError):
+            S(v=0x1_0000).encode()
+
+    def test_i8_large_negative(self):
+        class S(HashBuffer):
+            v: int | None = Field(0, I8)
+
+        with pytest.raises(OverflowError):
+            S(v=-0x1_0000).encode()
 
 
 class Color(IntEnum):
@@ -86,9 +207,6 @@ class TestEnumType:
             WithEnum.decode(root, store)
 
 
-# --- String type ---
-
-
 class TestStringType:
     def test_roundtrip(self):
         class WithString(HashBuffer):
@@ -139,7 +257,16 @@ class TestStringType:
         assert decoded.name == obj.name
 
 
-# --- Bool adapter ---
+class TestAdapterFieldType:
+    def test_with_adapter(self):
+        adapter = AdapterCodec(
+            encode=lambda s: s.encode("utf-8"),
+            decode=lambda b: b.decode("utf-8"),
+        )
+        adapter_field = AdapterFieldType(BytestringType(), adapter)
+        bat = TableArrayType(adapter_field)
+        tree = bat.encode(["hello", "world"])
+        assert list(bat.decode(tree.root, tree.outlinks.fetch)) == ["hello", "world"]
 
 
 class TestBoolAdapter:

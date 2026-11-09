@@ -18,7 +18,6 @@ from hashbuffers.schema import (
     String,
 )
 from hashbuffers.schema_json import (
-    FieldConstraints,
     LoadedSchema,
     _parse_type_string,
     dump_schema,
@@ -316,67 +315,6 @@ class TestLoadSchema:
         st = loaded.structs["Root"]
         fields = {f.name: f for f in st.type.fields}
         assert isinstance(fields["items"].type, TableArrayType)
-
-    def test_max_size_single_level(self):
-        data = {
-            "version": 1,
-            "root": "Root",
-            "structs": {
-                "Root": {
-                    "fields": [
-                        {
-                            "index": 0,
-                            "name": "items",
-                            "type": "u32<..>",
-                            "max_size": 128,
-                        },
-                    ]
-                }
-            },
-        }
-        loaded = load_schema(data)
-        expected_constraints = FieldConstraints(max_size=128)
-        assert loaded.structs["Root"].field_constraints["items"] == expected_constraints
-
-    def test_max_size_multi_level_error(self):
-        data = {
-            "version": 1,
-            "root": "Root",
-            "structs": {
-                "Root": {
-                    "fields": [
-                        {
-                            "index": 0,
-                            "name": "matrix",
-                            "type": "u32<..><..>",
-                            "max_size": 10,
-                        },
-                    ]
-                }
-            },
-        }
-        with pytest.raises(ValueError, match="multi-level array"):
-            load_schema(data)
-
-    def test_max_size_non_array_error(self):
-        data = {
-            "version": 1,
-            "root": "Root",
-            "structs": {
-                "Root": {
-                    "fields": [
-                        {
-                            "index": 0,
-                            "name": "x",
-                            "type": "u32",
-                            "max_size": 10,
-                        },
-                    ]
-                }
-            },
-        }
-        with pytest.raises(ValueError, match="non-array"):
-            load_schema(data)
 
     def test_bad_version(self):
         with pytest.raises(ValueError, match="Unsupported schema version"):

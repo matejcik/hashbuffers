@@ -44,6 +44,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from trezorlib import messages, protobuf
 
 from hashbuffers import codec as ec
+from hashbuffers.data_model.common import FetchFn
 from hashbuffers.trezorproto import serialize
 from hashbuffers.util import align_up, bit_length
 
@@ -181,7 +182,7 @@ def _scalar_int_signed(field: protobuf.Field) -> bool | None:
 def _account_inline(
     msg_type: type[protobuf.MessageType],
     table: ec.Table,
-    fetch: ec.FetchFn,
+    fetch: FetchFn,
     acc: InlineSaving,
 ) -> None:
     for ftag, field in msg_type.FIELDS.items():

@@ -1,4 +1,4 @@
-"""Tests for Table / TableBlock.
+"""Tests for Table / TableBlock and TABLE metadata.
 
 The table is a vtable of typed slots (NULL, DATA, TABLE, LINKS) plus a packed
 heap. Depth and, for nested tables, struct id are not on the wire. Stride of an
@@ -162,19 +162,6 @@ def test_table_block_exceeds_max_size():
         Block.from_array(table)
 
 
-def test_decode_rejects_trailing_data():
-    encoded = Block.from_array(Table.empty()).encode()
-    with pytest.raises(IOError, match="Unparsed trailing data"):
-        Block.decode(encoded + b"x")
-
-
-def test_decode_rejects_truncated_body():
-    table = _table(_data(b"hello", 1))
-    encoded = Block.from_array(table).encode()
-    with pytest.raises(EOFError, match="Expected to read to offset"):
-        Block.decode(encoded[:5])
-
-
 def test_decode_rejects_malformed_vtable_end():
     """The first entry's offset must land on the end of the vtable."""
     content = Entry(EntryType.NULL, 0).encode()
@@ -324,3 +311,117 @@ def test_decode_rejects_odd_heap_start():
     header = Entry(EntryType.TABLE, len(content)).encode() + (0).to_bytes(2, "little")
     with pytest.raises(ValueError, match="heap start is not even"):
         Block.decode(header + content)
+
+
+# ---- Span / slot tests ----
+
+
+def test_empty_span_entry() -> None:
+    table = _table(_data(b"", 1), _data(b"x", 1))
+    decoded = Block.decode(Block.from_array(table).encode()).body
+    assert isinstance(decoded, Table)
+    first = decoded.slots[0].decode()
+    second = decoded.slots[1].decode()
+    assert isinstance(first, Data)
+    assert isinstance(second, Data)
+    assert bytes(first.data) == b""
+    assert bytes(second.data) == b"x"
+
+
+def test_span_then_unaligned_next_is_ok() -> None:
+    """Offsets are previous-end; a 1-byte span does not have to be 4-aligned."""
+    table = _table(_data(b"a", 1), _data(b"bb", 1), _data(b"ccc", 1))
+    body = table.encode()
+
+    # 3 entries of 2 bytes, then the packed heap
+    assert body[6:12] == b"abbccc"
+    decoded = Block.decode(Block.from_array(table).encode()).body
+    assert isinstance(decoded, Table)
+    values = []
+    for slot in decoded.slots:
+        array = slot.decode()
+        assert isinstance(array, Data)
+        values.append(bytes(array.data))
+    assert values == [b"a", b"bb", b"ccc"]
+
+
+def test_span_mixed_with_link() -> None:
+    """A LINK can sit between spans; the reader aligns the LINK offset."""
+    digest = b"\xab" * 32
+    links = Links(descent_depth=0, links=[Link(digest, 1)], leaf_type=None)
+    table = _table(_data(b"ab", 1), links, _data(b"xyz", 1))
+
+    decoded = Block.decode(Block.from_array(table).encode()).body
+    assert isinstance(decoded, Table)
+    assert [slot.entry.type for slot in decoded.slots] == [
+        EntryType.DATA1,
+        EntryType.LINKS,
+        EntryType.DATA1,
+    ]
+    first = decoded.slots[0].decode()
+    second = decoded.slots[1].decode()
+    third = decoded.slots[2].decode()
+    assert isinstance(first, Data)
+    assert isinstance(second, Links)
+    assert isinstance(third, Data)
+    assert bytes(first.data) == b"ab"
+    assert second.links[0].digest == digest
+    assert bytes(third.data) == b"xyz"
+
+
+def test_span2_and_span4_alignment() -> None:
+    """DATA2 and DATA4 slots reader-align the stored previous-end offset."""
+    table = _table(
+        _data(b"x", 1),
+        _data(b"\x01\x00", 2),
+        _data(b"\x02\x00\x00\x00", 4),
+    )
+    body = table.encode()
+
+    # DATA1 at heap_start 6; DATA2 starts at 8; DATA4 starts at 12.
+    assert body[6:16] == b"x\x00\x01\x00\x00\x00\x02\x00\x00\x00"
+    decoded = Block.decode(Block.from_array(table).encode()).body
+    assert isinstance(decoded, Table)
+    assert [slot.entry.type for slot in decoded.slots] == [
+        EntryType.DATA1,
+        EntryType.DATA2,
+        EntryType.DATA4,
+    ]
+    values = []
+    for slot in decoded.slots:
+        array = slot.decode()
+        assert isinstance(array, Data)
+        values.append(bytes(array.data))
+    assert values == [b"x", b"\x01\x00", b"\x02\x00\x00\x00"]
+
+
+# ---- TABLE metadata ----
+
+
+class TestTableMetadata:
+    def test_struct_id_default_is_unspecified(self):
+        assert Table.empty().struct_id == STRUCT_ID_UNSPECIFIED
+
+    def test_struct_id_roundtrip(self):
+        table = Table(depth=0, slots=[], struct_id=0x1234)
+        decoded = Block.decode(Block.from_array(table).encode()).body
+        assert isinstance(decoded, Table)
+        assert decoded.struct_id == 0x1234
+
+    def test_struct_id_unspecified_roundtrip(self):
+        table = Table.empty()
+        decoded = Block.decode(Block.from_array(table).encode()).body
+        assert isinstance(decoded, Table)
+        assert decoded.struct_id == STRUCT_ID_UNSPECIFIED
+
+    @pytest.mark.parametrize("struct_id", [0xFF00, 0xFF01, 0xFFFE])
+    def test_reserved_struct_id_rejected(self, struct_id):
+        table = Table(depth=0, slots=[], struct_id=struct_id)
+        with pytest.raises(ValueError, match="reserved range"):
+            table.validate()
+
+    def test_unspecified_struct_id_allowed(self):
+        Table(depth=0, slots=[], struct_id=STRUCT_ID_UNSPECIFIED).validate()
+
+    def test_max_user_struct_id_allowed(self):
+        Table(depth=0, slots=[], struct_id=0xFEFF).validate()
