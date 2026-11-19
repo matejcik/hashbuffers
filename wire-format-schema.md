@@ -349,25 +349,10 @@ The root of any Hashbuffers data structure is a [struct](#structs), encoded as a
 `TABLE`. A `TABLE` is an array of arrays, so every possible member of a struct
 must be encodeable as an array.
 
-### Primitive64
+### Byte order
 
-The wire format does not support 64-bit primitives. In order to encode types
-`u64`, `i64`, and `f64`, a common composite type `Primitive64` is introduced.
-
-In Rust-like syntax:
-
-```rust
-struct Primitive64 {
-    u32 low;
-    u32 high;
-}
-```
-
-Per composite rules, `Primitive64` has alignment 4 and size 8. The order of
-`low` and `high` is chosen to match the codec's little-endian byte order: a
-`Primitive64` `memcpy`'d into a properly aligned buffer can then be accessed as
-a valid 64-bit integer or float.
-
+Integers are stored little-endian. Signed integers are twos-complement encoded.
+`f32` and `f64` are stored as IEEE 754 binary32 and binary64, little-endian.
 
 ### Integer and enum scalars
 
@@ -377,7 +362,7 @@ integers*:
 1. Determine the number of bytes required to represent the value (including
    possible sign bit).
 2. Copy that many bytes of the integer value, in little-endian order, into a
-   `DATA1` array with stride 1.
+   `DATA` array with stride 1.
 
 The size of the encoding is at least 0 bytes (representing zero) and at most the
 width of the integer type. Encodings larger than the expected integer MUST be
@@ -400,29 +385,27 @@ When integers or scalars are part of a list, refer to
 
 ### Floating-point types
 
-`f32` type is encoded as a single-element `DATA4` array with stride 4.
+`f32` type is encoded as a single-element `DATA` array with stride 4.
 
-`f64` type is encoded as a single-element `DATA4` array of the `Primitive64`
-type.
+`f64` type is encoded as a single-element `DATA` array with stride 8.
 
 ### Lists of fixed-size elements
 
-As elements of a list, integer-like types and floats of up to 32 bits are
-encoded as fixed-size primitives, with size and alignment equal to their width.
-64-bit integers and floats are encoded as the `Primitive64` composite.
-
 A list of fixed-size elements (integer-like types, floats, certain fixed-size
-lists) is encoded as a `DATA` array of the appropriate alignment and stride.
+lists) is encoded as a `DATA` array.
 
-In all cases, element size equals stride. This is because the schema does not
-support mixed-primitive composites and so the size is always a multiple of the
-primitive's alignment.
+Integers and floats are encoded [per the rules above](#byte-order), into an
+element whose size matches the type's width (that is, unlike the compact integer
+encoding, a list of `u32` is built out of 4-byte elements regardless of their
+values).
+
+Fixed-size lists (see below) are encoded as a concatenation of their elements.
 
 #### Fixed-size list as a fixed-size element
 
 Of note: a fixed-size list of fixed-size elements, whose byte size is at most
-`SIZE_MAX`, can itself be considered a fixed-size element. Its alignment is the
-element's alignment, and its size is the `element_count * element_size`.
+`SIZE_MAX`, can itself be considered a fixed-size element. Its size is
+`element_count * element_size`.
 
 A (fixed- or variable-size) list of such fixed-size lists SHOULD be flattened
 into a `DATA` array per the above encoding, and the `DATA` array split into a
@@ -431,8 +414,7 @@ into a `DATA` array per the above encoding, and the `DATA` array split into a
 #### Data array construction
 
 Building the appropriate `DATA` array is straightforward byte-packing of
-elements one after another. No padding is needed because all allowed element
-sizes are multiples of their primitive's alignment.
+elements one after another, with no padding.
 
 If the array's byte size is at most `SIZE_MAX`, it is the list's encoding. If it
 is larger, build a [link tree](wire-format-codec.md#tree-construction) of `DATA`
@@ -520,16 +502,9 @@ Encode each element first, by the rules for its type. That encoding is one
 array of at most `SIZE_MAX` bytes: a `DATA` array, a `TABLE`, or a link tree's
 root `LINKS` array.
 
-An element consumes more space in a `TABLE` than its byte size: there is also a
-2-byte entry slot and up to 3 bytes of alignment padding. In particular,
-elements close to `SIZE_MAX` may not fit _as the only element_ of a `TABLE`:
-
-* 1- or 2-aligned elements can be at most `SIZE_MAX - 2` bytes, to account for
-  the single 2-byte entry,
-* 4-aligned elements can be at most `SIZE_MAX - 4` bytes, to account for the
-  2-byte entry and 2 bytes of alignment padding.
-
-Elements larger than these limits MUST be outlinked.
+An element consumes 2 bytes more in a `TABLE` than its byte size, for its entry
+slot. In particular, an element can be at most `SIZE_MAX - 2` bytes to fit _as
+the only element_ of a `TABLE`. Larger elements MUST be outlinked.
 
 (N.b., this requirement can never affect `LINKS` arrays, because the maximum
 byte size of a link array is `227 * 36 = 8172 = SIZE_MAX - 16` bytes.)
@@ -592,7 +567,7 @@ Then, for each struct member:
    * Following links is not a required part of validation, so further checks
      have to be deferred until data is available.
 4. If the member is an integer-like type or a float, its array MUST be `DATA` of
-   the appropriate alignment, stride, and element count (if specified in schema).
+   the appropriate stride and element count (if specified in schema).
 5. The same SHOULD apply for fixed-size lists of fixed-size elements, per
    [Fixed-size list as a fixed-size
    element](#fixed-size-list-as-a-fixed-size-element).
@@ -617,38 +592,42 @@ are `NULL`.
 Proceed with outlinking as follows:
 
 1. **Nesting.** Outlink every embedded `TABLE` whose `nesting_depth` is
-   `NESTING_DEPTH_MAX`. (Embedding it would give this struct `nesting_depth =
-   `NESTING_DEPTH_MAX + 1`, which the codec rejects.) Afterwards, recompute
-   `nesting_depth`; the result MUST be at most `NESTING_DEPTH_MAX`.
+   `NESTING_DEPTH_MAX`, regardless of its byte size. (Embedding it would give
+   this struct `nesting_depth = NESTING_DEPTH_MAX + 1`, which the codec
+   rejects.) If such a member is marked `inline`, encoding fails (see
+   [Inlining](#inlining)). Afterwards, recompute `nesting_depth`; the result
+   MUST be at most `NESTING_DEPTH_MAX`.
 
-   Any `TABLE` of depth `NESTING_DEPTH_MAX` is larger than 36 bytes: a chain of
-   minimum nested tables is 4 bytes per level (2 byte entry + 2 byte padding to
-   get to alignment 4), so depth 16 is at least 64. This step never outlinks an
-   entry of 36 bytes or less.
+   Note that this step can outlink an entry of 36 bytes or less. A chain of
+   minimum nested tables is 2 bytes per level (one entry, no padding), so a
+   `TABLE` of depth `NESTING_DEPTH_MAX` can be as small as 32 bytes. This is the
+   only case where an entry of 36 bytes or less is outlinked.
 
 2. **Outlinkable entries.** An entry MAY be outlinked when (a) its byte size is
-   greater than 36, and (b) schema does not mark it `inline`. A member of 36
-   bytes or less, and `inline` members, MUST stay embedded.
+   greater than 36, and (b) schema does not mark it `inline`. Apart from the
+   outlinks required by step (1), a member of 36 bytes or less, and `inline`
+   members, MUST stay embedded.
 
    Note: a `LINKS` array whose `descent_depth` is `DESCENT_DEPTH_MAX` or greater
    is not outlinkable, because the outlinked block would have illegal
    `descent_depth`. However, a properly constructed link tree cannot reach that
    depth.
 
-3. **Block size.** Compute the total byte size of the `TABLE`, accounting for
-   entry table and alignment padding. If the result is at most `SIZE_MAX`, stop.
+3. **Block size.** Compute the total byte size of the `TABLE`: the entry table
+   plus the byte sizes of all embedded members. If the result is at most
+   `SIZE_MAX`, stop.
 
 4. **Outlink the largest.** If there are outlinkable members, sort them in
-   descending order by the triple of `(byte_size, alignment, index)`. Outlink
-   the first member in the sorted list. Then retry from step (3).
+   descending order by the pair `(byte_size, index)`. Outlink the first member
+   in the sorted list. Then retry from step (3).
 
 5. If no outlinkable entry remains and the `TABLE` is still larger than
    `SIZE_MAX`, this value cannot be encoded as one struct. Implementations MUST
    fail; a struct is not split across a link tree.
 
 Readers MUST accept any other set of outlinks, provided that all non-outlinkable
-members stay embedded (i.e., those tagged `inline`, or whose encoding is 36
-bytes or less).
+members stay embedded (i.e., those tagged `inline`, or whose encoding is
+statically known to be at most 36 bytes).
 
 ### Tagged unions
 
@@ -737,10 +716,6 @@ Follow [Construction and fitting](#construction-and-fitting), including the
 specified sort order. Omit trailing `NULL` entries. A struct whose members are
 all absent is an empty `TABLE`. Store the assigned `struct_id`, or `0xffff` when
 the schema assigns none.
-
-### Padding
-
-Every padding byte MUST be zero.
 
 ### Lists and trees
 

@@ -8,24 +8,27 @@ structure into blocks of at most 8 KiB. The format uses little-endian encoding,
 and individual fields and values can be efficiently accessed directly from the
 encoded buffer.
 
-## Alignment and formats
+## Byte order and alignment
 
-To facilitate zero-copy reading, the format keeps track of alignment
-requirements: every data type specifies an alignment of 1, 2, or 4 bytes.
+The codec's own multi-byte fields (block headers, table entries, and link
+limits) are unsigned integers stored little-endian. The byte order of values
+inside `DATA` elements is defined by the schema.
 
-Alignment 8 or higher is not supported, and 64-bit or larger data types are not
-primitives in the wire format. When encoding (arrays of) data types whose
-natural alignment is higher than 4, the format is no longer strictly zero-copy,
-and readers may need to explicitly split and combine loads or use `memcpy` for
-those values.
+The format has **no alignment requirements**. Values sit at arbitrary byte
+offsets, and there is no padding anywhere in the encoding: every byte of a block
+belongs to a header, an entry, or an element.
 
-_(In practice, all modern platforms handle 4-aligned 8-byte access correctly:
-x86_64 and aarch64 perform unaligned 8-byte loads natively, and 32-bit
-architectures load 64-bit values as two 32-bit halves which only require 4-byte
-alignment.)_
+Readers access values in place, but they need to load multi-byte values without
+assuming alignment. Most targets can do this with a single instruction. On
+platforms that require aligned access, readers need to assemble the value from
+bytes or use a fixed-size `memcpy`.
 
-When working with integer and floating-point values, they are stored
-little-endian. Signed integers are twos-complement encoded.
+_(Rationale: in practice, a reader already needs a load helper for most
+multi-byte reads. In C, strict aliasing rules forbid casting a byte buffer to a
+wider type even when it is aligned. In Rust, a byte slice carries no alignment
+guarantee. In Python and TypeScript, values are decoded explicitly. Compilers
+turn a byte-assembled little-endian load into a single unaligned load on targets
+that support it, e.g., x86_64, aarch64, and ARMv7-M/ARMv8-M cores.)_
 
 ## Constants
 
@@ -78,15 +81,14 @@ The unit of encoding is an **array**, representing a variable-length sequence of
 elements. The wire format recognizes three kinds of arrays:
 
 1. `TABLE` arrays are sequences of arrays,
-2. `DATA` arrays are sequences of primitives or composite types.
+2. `DATA` arrays are sequences of fixed-size [elements](#data-elements),
 3. `LINKS` arrays are sequences of [links](#links) to blocks.
 
 Every array can be encoded to a flat sequence of bytes. Its _byte size_ is the
 length of this encoding.
 
-The type of an array implies an alignment. A logical array can have up to
-`ELEMENTS_MAX` elements, but in order to place it in a block, its byte size must
-be at most `SIZE_MAX`.
+A logical array can have up to `ELEMENTS_MAX` elements, but in order to place it
+in a block, its byte size must be at most `SIZE_MAX`.
 
 When decoding, the byte size of an array is always known:
 
@@ -114,31 +116,20 @@ the array. This data is either provided by the schema, computed during encoding
 / decoding, or stored in the block header. Auxilliary data is specified in each
 array type's section.
 
-### Primitives and composite types
+### Data elements
 
-Hashbuffers recognize 1-, 2-, and 4-byte words as primitive values, with
-alignment 1, 2, and 4 bytes respectively.
+An **element** of a `DATA` array is an opaque, fixed-size sequence of bytes. It
+is defined by its _size_, which MUST be between 1 and `SIZE_MAX` bytes,
+inclusive. The size is tracked in the array's [`stride`](#data-arrays).
 
-Users may define custom fixed-size composite types that consist of a predefined
-sequence of (appropriately aligned) primitives or other composite types. A
-typical example would be a fixed-length C array(*) of elements, or a tuple or a
-custom struct of mixed type elements.
-
-_(*) "array" in the general programming sense, NOT hashbuffers' array._
-
-The alignment of a composite type is the maximum alignment of its components.
-Its size is the total size of its components, including necessary
-alignment-padding between primitives, aligned up to the composite's alignment.
-(analogous to C `sizeof` operator).
-
-Maximum size of a composite type is `SIZE_MAX`. Larger types MUST be represented
- as arrays.
+A fixed-size value larger than `SIZE_MAX` cannot be an element. The schema must
+represent it with an array.
 
 ## Links
 
-Hashbuffers' data model represent a data structure that is built out of
-primitives (or composite types), collected into `DATA` arrays, which in turn can
-be collected into `TABLE` arrays, forming a tree.
+Hashbuffers' data model represents a data structure that is built out of
+fixed-size elements, collected into `DATA` arrays, which in turn can be
+collected into `TABLE` arrays, forming a tree.
 
 The concept of a "block" fundamentally limits this structure, because the
 largest encodable array is only `SIZE_MAX` bytes. In order to overcome this limit,
@@ -198,28 +189,23 @@ table (top to bottom bits):
 
 In a block header, `value` is the byte size of the array, excluding the header.
 
-As an entry in a `TABLE`, `value` is the byte offset of the _end of the previous
-entry_. When aligned up to the element type's alignment, it becomes the start
-offset of the current entry. See [Tables](#tables) for more details.
+As an entry in a `TABLE`, `value` is the byte offset of the start of the
+element, which is also the end of the previous element. See [Tables](#tables)
+for more details.
 
 The following types are defined:
 
-| Name  | Bit value | Alignment requirement |
-| ----- | --------- | --------------------- |
-| NULL  | 0b000     | 1                     |
-| TABLE | 0b001     | 4                     |
-| LINKS | 0b010     | 4                     |
-| DATA1 | 0b100     | 1                     |
-| DATA2 | 0b101     | 2                     |
-| DATA4 | 0b110     | 4                     |
+| Name  | Bit value |
+| ----- | --------- |
+| NULL  | 0b000     |
+| TABLE | 0b001     |
+| LINKS | 0b010     |
+| DATA  | 0b011     |
 
 `NULL` is a null entry in a `TABLE` and is not valid as a block type.
 
-`DATA1`, `DATA2`, and `DATA4` are subtypes of `DATA` arrays, with the respective
-alignments. The bit value of `DATA` variants is intentionally set to "high bit
-set + log2(alignment)".
-
-Values `0b011` and `0b111` (hypothetical `DATA8`) are reserved for future use.
+All values with the high bit set (`0b100` through `0b111`) are reserved for
+future use.
 
 ### Blocks and block headers
 
@@ -238,10 +224,6 @@ implication, `entry.value` MUST be at most `SIZE_MAX`.
 The block is defined as (a) the 4-byte header + (b) `entry.value` bytes of the
 array. Those are the bytes over which a link's digest is computed. By
 definition, a block cannot have "trailing data".
-
-Blocks MUST be placed at a 4-aligned byte offset in memory. Ideally,
-implementations SHOULD align blocks to `max_align_t` (the platform's maximum
-alignment), to enable possible future extensions of the format.
 
 Upon receiving bytes belonging to a block, the reader MUST check that the
 following invariants hold. If any is broken, the block MUST be rejected.
@@ -266,8 +248,8 @@ A `TABLE` array is a sequence of arrays, described by
 between offsets of entry N and N+1.
 
 Each element can either be an array or `NULL`, meaning "element not present".
-The "encoding" of a `NULL` element is a 0-byte, 1-aligned span. Readers MUST
-reject non-empty NULL spans.
+The "encoding" of a `NULL` element is a 0-byte span. Readers MUST reject
+non-empty NULL spans.
 
 (Element count of a `TABLE` _does_ include `NULL` elements.)
 
@@ -279,12 +261,8 @@ The space in a `TABLE` array is logically divided into an entry table, followed
 by a data heap. Each entry carries an offset and an element type.
 
 The offset of an entry is relative to the **start of the `TABLE`**, and
-indicates **the end of the previous element's span**. To get the element's start
-offset, reader must align the entry offset up to the entry type's alignment.
-
-Writers MUST insert appropriate padding between the end of the previous
-element's span and the start of the next element's span. Readers MAY ignore
-contents of the padding bytes.
+indicates the start of the element's span. Elements are packed back to back with
+no padding, so this is also the end of the previous element's span.
 
 The offset of the first entry, if any, points to the end of the entry table and
 start of the data heap.
@@ -357,9 +335,9 @@ On the decoded `TABLE`, the following invariants MUST hold, otherwise the table
 is invalid:
 
 * Every entry's `type` MUST be non-reserved.
-* All spans must be valid, that is, the following sequence MUST be non-decreasing:
-  `{align_up(value[0]), value[1], align_up(value[1]), ..., align_up(value[N]), byte_size}`.
-  (Where `align_up(x)` is the value aligned to the entry's type.)
+* All spans must be valid, that is,
+  - the sequence of `value`s MUST be non-decreasing, and
+  - the last `value` MUST NOT be greater than `byte_size`.
 * All `NULL` entries' spans MUST be empty.
 * If `nesting_depth` is 0, there MUST NOT be any `TABLE` elements.
 * Each element MUST be valid according to its type's rules.
@@ -380,30 +358,25 @@ stand-alone block. To do so:
 5. In the parent `TABLE`, replace the original element with this new `LINKS`
    array.
 
-The size of a single-link `LINKS` array is 36 bytes, and the size consumed in
-the parent `TABLE` is 36 + at most 3 bytes of padding.
-
-Therefore, writers SHOULD NOT outlink arrays whose byte size is 36 or less.
+The size of a single-link `LINKS` array is 36 bytes. Therefore, writers SHOULD
+NOT outlink arrays whose byte size is 36 or less.
 
 Note in particular: single-element `LINKS` arrays MUST NOT be outlinked, because
 the result would be a single-element `LINKS` block, which is illegal.
 
 ### Data arrays
 
-A `DATA` array is a sequence of either primitives or composite types. It is
-encoded as a flat sequence of bytes.
+A `DATA` array is a sequence of fixed-size [elements](#data-elements). It is
+encoded as the concatenation of its elements.
 
-`DATA`'s auxilliary variable is `stride`, required to compute the element count.
-Stride is statically known by the schema. Additionally, it is stored in the
-block header, to facilitate link traversal validation: when descending a link,
-the reader verifies that the link's element count (as implied by the respective
-`limit`s) matches the fetched block's element count.
+`DATA`'s auxilliary variable is `stride`, the size of one element, required to
+compute the element count. Stride is statically known by the schema.
+Additionally, it is stored in the block header, to facilitate link traversal
+validation: when descending a link, the reader verifies that the link's element
+count (as implied by the respective `limit`s) matches the fetched block's
+element count.
 
-`stride` MUST be:
-
-* non-zero,
-* multiple of `DATA`'s alignment (that is, 1, 2, or 4 bytes),
-* at most `SIZE_MAX`.
+`stride` MUST be between 1 and `SIZE_MAX` bytes, inclusive.
 
 #### Data block header
 
@@ -417,7 +390,7 @@ The metadata field of the `DATA` block header is structured similarly to an entr
 
 When decoding a `DATA` array, schema-aware reader MUST verify that:
 
-* `stride` is valid per the rules [above](#data-arrays),
+* `stride` is within the valid range (see above),
 * `byte_size` is a multiple of `stride`.
 
 Schema-less reader MUST apply this validation to `DATA` blocks only; for arrays
@@ -426,9 +399,7 @@ schema-less reader cannot fully validate.
 
 ### Link arrays
 
-A `LINKS` array is a sequence of [link](#links) structures. The size of a link
-is 36 bytes and its alignment is 4, so individual links are packed with no
-padding between them.
+A `LINKS` array is a sequence of [link](#links) structures, packed back to back.
 
 Link arrays represent logical arrays of some other type, either `DATA` or
 `TABLE`. Linking to a zero-length array is prohibited, because it would be
@@ -473,9 +444,9 @@ There are two auxilliary variables, both related to [link trees](#link-trees).
 ##### Leaf type
 
 `leaf_type` is an array type of the logical array which this `LINKS` array
-represents. It MUST be either `TABLE` or one of the `DATA` subtypes. When
-following a link, the fetched block MUST be either `leaf_type`, or a `LINKS`
-block with the same `leaf_type`.
+represents. It MUST be either `TABLE` or `DATA`. When following a link, the
+fetched block MUST be either `leaf_type`, or a `LINKS` block with the same
+`leaf_type`.
 
 For a `LINKS` array embedded in a `TABLE`, `leaf_type` is statically known by
 the schema. All `LINKS` blocks linked from this array MUST have the same
@@ -617,11 +588,6 @@ chunking. The following trivial greedy-packing algorithm SHOULD be used: add
 elements to a new `TABLE` one by one, until the table's byte size would exceed
 `SIZE_MAX`, then start a new table.
 
-Take note of the fact that "adding an element to a `TABLE`" extends the entry
-table, which shifts all element spans, and may require different alignment
-padding. The greedy packing algorithm MUST account for this and correctly
-recalculate the byte size.
-
 #### Note on chunking `LINKS`
 
 Splitting a sequence of links into block-sized chunks does not by itself change
@@ -633,7 +599,7 @@ Implementing that is straightforward: take the `limit` of the last link in the
 previous chunk. This value is `global_offset` for the current block; subtract it
 from every `limit` in the chunk.
 
-(Take care to keep a runnning `global_offset`; if you first subtract from all
+(Take care to keep a running `global_offset`; if you first subtract from all
 the limits, and _then_ pick the last limit's value for the next chunk's
 `global_offset`, the resulting value will be too low.)
 
