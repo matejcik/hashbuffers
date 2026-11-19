@@ -1,7 +1,9 @@
 #include "hashbuf_build.h"
 #include "hashbuf_read.h"
 
+#include <setjmp.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define ALIGNED4 __attribute__((aligned(4)))
@@ -28,6 +30,30 @@ static int tests_failed = 0;
                    __LINE__, #a, #b, _a, _b);                                  \
             tests_failed++;                                                    \
         }                                                                      \
+    } while (0)
+
+static jmp_buf hb_panic_env;
+static int hb_panic_hits;
+static hashbuf_status hb_panic_status;
+
+void hashbuf_panic(hashbuf_status status) {
+    hb_panic_status = status;
+    hb_panic_hits++;
+    longjmp(hb_panic_env, 1);
+    abort();
+}
+
+#define EXPECT_PANIC(...)                                                      \
+    do {                                                                       \
+        volatile int _panicked = 0;                                            \
+        hb_panic_hits = 0;                                                     \
+        if (setjmp(hb_panic_env) == 0) {                                       \
+            __VA_ARGS__;                                                       \
+        } else {                                                               \
+            _panicked = 1;                                                     \
+        }                                                                      \
+        CHECK(_panicked);                                                      \
+        CHECK(hb_panic_hits == 1);                                             \
     } while (0)
 
 static hashbuf_status open_decode(const void *bytes, size_t len,
@@ -523,6 +549,89 @@ static void test_embedded_links(void) {
     CHECK_EQ_INT(view.links[0].limit, 7);
 }
 
+static void test_open_trusted(void) {
+    uint8_t data[4] ALIGNED4 = {0xaa, 0xbb, 0xcc, 0xdd};
+    uint8_t raw[8] ALIGNED4;
+    uint8_t links_bytes[36] ALIGNED4;
+    hashbuf_data checked;
+    hashbuf_data fast;
+    hashbuf_table table;
+    hashbuf_links links;
+    hashbuf_array slot;
+    hb_u16 *entries;
+
+    CHECK_EQ_INT(hashbuf_data_open(data, 4, HASHBUF_TYPE_DATA4, 4, &checked),
+                 HASHBUF_OK);
+    hashbuf_data_open_trusted(data, 4, HASHBUF_TYPE_DATA4, 4, &fast);
+    CHECK_EQ_INT(fast.type, checked.type);
+    CHECK(fast.data == checked.data);
+    CHECK_EQ_INT(fast.size, checked.size);
+    CHECK_EQ_INT(fast.stride, checked.stride);
+
+    CHECK_EQ_INT(hashbuf_data_open(data, 4, HASHBUF_TYPE_DATA1, 0, &checked),
+                 HASHBUF_ERR_BAD_STRIDE);
+    hashbuf_data_open_trusted(data, 4, HASHBUF_TYPE_DATA1, 0, &fast);
+    CHECK_EQ_INT(fast.stride, 0);
+    CHECK_EQ_INT(fast.size, 4);
+    CHECK(fast.data == data);
+
+    EXPECT_PANIC(
+        hashbuf_data_open_trusted(data, 4, HASHBUF_TYPE_DATA1, 3, &fast));
+    CHECK_EQ_INT(hb_panic_status, HASHBUF_ERR_BAD_STRIDE);
+    EXPECT_PANIC(hashbuf_data_open_trusted(NULL, 4, HASHBUF_TYPE_DATA1, 1,
+                                           &fast));
+    CHECK_EQ_INT(hb_panic_status, HASHBUF_ERR_BAD_ARGUMENT);
+    EXPECT_PANIC(
+        hashbuf_data_open_trusted(data, 4, HASHBUF_TYPE_DATA4, 4, NULL));
+    CHECK_EQ_INT(hb_panic_status, HASHBUF_ERR_BAD_ARGUMENT);
+
+    memset(raw, 0, sizeof raw);
+    entries = (hb_u16 *)raw;
+    entries[0] =
+        hashbuf_entry_encode((hashbuf_entry){HASHBUF_TYPE_TABLE, 2});
+    entries[2] =
+        hashbuf_entry_encode((hashbuf_entry){HASHBUF_TYPE_NULL, 0x100});
+    CHECK_EQ_INT(hashbuf_table_open(raw, 8, 1, 0, &table),
+                 HASHBUF_ERR_BAD_TABLE);
+    hashbuf_table_open_trusted(raw, 8, 1, 7, &table);
+    CHECK_EQ_INT(table.entry_count, 1);
+    CHECK_EQ_INT(table.struct_id, 7);
+    CHECK_EQ_INT(table.nesting_depth, 1);
+    EXPECT_PANIC(hashbuf_table_get(&table, 0, &slot));
+    CHECK_EQ_INT(hb_panic_status, HASHBUF_ERR_BAD_TABLE);
+
+    entries[0] =
+        hashbuf_entry_encode((hashbuf_entry){HASHBUF_TYPE_DATA1, 4});
+    entries[1] =
+        hashbuf_entry_encode((hashbuf_entry){HASHBUF_TYPE_DATA1, 100});
+    CHECK_EQ_INT(hashbuf_table_open(raw, 4, 1, 0, &table),
+                 HASHBUF_ERR_BAD_TABLE);
+    hashbuf_table_open_trusted(raw, 4, 1, 0, &table);
+    CHECK_EQ_INT(table.entry_count, 2);
+    EXPECT_PANIC(hashbuf_table_get(&table, 0, &slot));
+    CHECK_EQ_INT(hb_panic_status, HASHBUF_ERR_BAD_TABLE);
+
+    table.entry_count = 100;
+    EXPECT_PANIC(hashbuf_table_get(&table, 0, &slot));
+    CHECK_EQ_INT(hb_panic_status, HASHBUF_ERR_BAD_TABLE);
+
+    hashbuf_table_open_trusted(NULL, 0, 0, 1, &table);
+    CHECK_EQ_INT(table.entry_count, 0);
+    CHECK(table.entries == NULL);
+
+    memset(links_bytes, 0, sizeof links_bytes);
+    CHECK_EQ_INT(hashbuf_links_open(links_bytes, 36, HASHBUF_TYPE_DATA4, 0,
+                                    false, &links),
+                 HASHBUF_ERR_BAD_LINKS);
+    hashbuf_links_open_trusted(links_bytes, 36, HASHBUF_TYPE_DATA4, 0, &links);
+    CHECK_EQ_INT(links.link_count, 1);
+    CHECK_EQ_INT(links.links[0].limit, 0);
+    CHECK_EQ_INT(links.leaf_type, HASHBUF_TYPE_DATA4);
+    EXPECT_PANIC(hashbuf_links_open_trusted(links_bytes, 8, HASHBUF_TYPE_DATA4,
+                                            0, &links));
+    CHECK_EQ_INT(hb_panic_status, HASHBUF_ERR_BAD_LINKS);
+}
+
 int main(void) {
     test_entry();
     test_compact();
@@ -535,6 +644,7 @@ int main(void) {
     test_table_bad_offsets();
     test_links();
     test_embedded_links();
+    test_open_trusted();
 
     printf("%d/%d checks passed\n", tests_run - tests_failed, tests_run);
     return tests_failed == 0 ? 0 : 1;
