@@ -112,15 +112,15 @@ whole. A declaration `u16<10><..><4>` parses as:
 
 ### Strings
 
-A string is a list of bytes that are valid UTF-8. Same as any other list, a
-string can have a fixed or variable number of bytes, optionally constrained by a
-maximum.
+A string is a list of bytes that are well-formed UTF-8. Same as any other list,
+a string can have a fixed or variable number of bytes, optionally constrained by
+a maximum.
 
-Note that size of a string is counted in bytes of the UTF-8 representation, not
-characters or codepoints.
+Size of a string is counted in _bytes of the UTF-8 encoding_, not characters or
+codepoints.
 
-In the schema language, a special virtual type `utf8` is introduced, which
-is `u8` that is valid UTF-8. To specify a string type:
+In the schema language, a special virtual type `utf8` is introduced, which is
+`u8` that is well-formed UTF-8. To specify a string type:
 
 * `utf8<..>` is a variable-size string.
 * `utf8<100>` is a fixed-size string of 100 UTF-8 bytes.
@@ -439,12 +439,75 @@ is larger, build a [link tree](wire-format-codec.md#tree-construction) of `DATA`
 arrays. The elements are equal-sized, so the tree uses the codec's [fair
 chunking](wire-format-codec.md#fair-chunking).
 
+### String encoding
+
+A string is encoded as a `DATA` array of `u8`, with the additional constraint
+that any encoded sequence MUST be well-formed UTF-8. In particular, this applies
+to individual `DATA` subarrays in a link tree.
+
+This makes the codec's basic fair chunking algorithm inapplicable. Instead, the
+following chunking algorithm SHOULD be used.
+
+The algorithm guarantees that the size of the largest chunk differs from the
+smallest by at most 7 bytes. Note that it does NOT achieve minimum number of
+chunks, due to intentionally leaving 3 bytes of free space per chunk for
+overflowing UTF-8 byte sequences.
+
+```python
+PAYLOAD_MAX = SIZE_MAX - 3
+
+def chunk_string(input_bytes: bytes) -> Iterator[bytes]:
+    # Python-like pseudo-code.
+    # Assumes that input_bytes is a well formed UTF-8 sequence.
+    total = len(input_bytes)
+
+    if total == 0:
+        # no chunks for an empty sequence
+        return
+
+    if total <= SIZE_MAX:
+        # single chunk for a sequence that fits in one block
+        yield input_bytes
+        return
+
+    # Count of chunks. Equivalent of math.ceil(len(input_bytes) / PAYLOAD_MAX)
+    chunk_count = (total + PAYLOAD_MAX - 1) // PAYLOAD_MAX
+
+    # End of the previous chunk.
+    prev_cut = 0
+    chunk_no = 1
+    while chunk_no <= chunk_count:
+        # Ideal start of the next chunk.
+        cut = total * chunk_no // chunk_count
+        # Note: this deliberately ignores `prev_cut`.
+        # Setting `cut = prev_cut + target_cut` would consume more bytes
+        # per chunk than expected, the difference would accumulate and
+        # imbalance the final chunk.
+
+        # Find the first non-continuation byte at or after the ideal position:
+        steps = 0
+        while cut < total and is_utf8_continuation_byte(input_bytes[cut]):
+            cut += 1
+            steps += 1
+            if steps > 3:
+                # More than 3 continuation bytes follow the ideal position,
+                # which means the input UTF-8 sequence is not well-formed.
+                raise ValueError("Continuation sequence too long")
+
+        # boundary ends up at most cut + 3, that is, at most
+        # (PAYLOAD_MAX + 3) = SIZE_MAX
+        yield input_bytes[prev_cut:cut]
+
+        prev_cut = cut
+        chunk_no += 1
+```
+
 ### Lists of other types
 
 A list whose elements are either variable-sized, or exceed `SIZE_MAX`, is
 encoded as a `TABLE` array whose members are arrays that encode the individual
-elements. The `TABLE` entries MUST all be of the same logical type: either
-`DATA` for lists of fixed-size elements, or `TABLE` for other types. `LINKS`
+elements. The `TABLE` entries MUST all be of the same logical type, either
+`DATA` or `TABLE`, according to the element type's encoding rules. `LINKS`
 arrays representing trees of the appropriate logical type are also allowed. The
 `TABLE` MUST NOT have any `NULL` entries.
 
@@ -681,10 +744,12 @@ Every padding byte MUST be zero.
 
 ### Lists and trees
 
-Build lists with [data array construction](#data-array-construction) or
-[table array construction](#table-array-construction), and keep every element
-that fits in the `TABLE`. Chunking follows the codec: fair chunking for
-equal-sized elements, greedy packing for a `TABLE` of variable-size elements.
+Build lists with [data array construction](#data-array-construction) or [table
+array construction](#table-array-construction), and keep every element that fits
+in the `TABLE`. Chunking follows the codec: fair chunking for equal-sized
+elements, [UTF-8 chunking for strings](#string-encoding), greedy packing for a
+`TABLE` of variable-size elements. The algorithms prescribed in the relevant
+spec sections MUST be used.
 
 A `LINKS` block stores the smallest legal `descent_depth`: one greater than
 its deepest child `LINKS` block, or 0 when every child is a leaf. An embedded

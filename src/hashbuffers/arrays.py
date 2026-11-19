@@ -30,7 +30,7 @@ from dataclasses import dataclass
 import typing_extensions as tx
 
 from . import codec as ec
-from .codec import SIZE_MAX, Block, Link, leaf_type_of
+from .codec import SIZE_MAX, Block, Link
 from .util import align_up, chunk_even_sized, pack_flat_array
 
 T = t.TypeVar("T")
@@ -333,6 +333,39 @@ def build_data_array_from_buffer(
             )
         )
         offset += size * stride
+    return linktree_reduce(data_chunks)
+
+
+UTF8_PAYLOAD_MAX = SIZE_MAX - 3
+
+
+def build_utf8_data_array(input_string: str) -> ec.BlockTree:
+    """Build a UTF-8 string DATA array, splitting only at codepoint boundaries.
+
+    Unlike `build_data_array_from_buffer`, the split points are restricted so
+    that every leaf is a valid UTF-8 string. Since the input is a `str`, its
+    UTF-8 encoding is well-formed by construction.
+    """
+    data = input_string.encode("utf-8")
+    total = len(data)
+    if total <= SIZE_MAX:
+        return ec.BlockTree(ec.Data(data=memoryview(data), align=1, stride=1))
+
+    chunk_count = -(-total // UTF8_PAYLOAD_MAX)  # ceil
+
+    chunks: list[bytes] = []
+    prev_cut = 0
+    for chunk_no in range(1, chunk_count + 1):
+        cut = total * chunk_no // chunk_count
+        while cut < total and data[cut] & 0xC0 == 0x80:
+            cut += 1
+        chunks.append(data[prev_cut:cut])
+        prev_cut = cut
+
+    assert len(chunks) > 1
+    data_chunks = [
+        ec.Data(align=1, stride=1, data=memoryview(chunk)) for chunk in chunks
+    ]
     return linktree_reduce(data_chunks)
 
 

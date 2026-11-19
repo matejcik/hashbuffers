@@ -4,10 +4,12 @@ import pytest
 
 from hashbuffers import codec as ec
 from hashbuffers.arrays import (
+    LinkTree,
     TreeArray,
     build_data_array,
     build_data_array_from_buffer,
     build_table_array,
+    build_utf8_data_array,
 )
 
 
@@ -40,6 +42,16 @@ def _table_array(
         ec.EntryType.TABLE,
         lambda slot: slot.decode(),
     )
+
+
+def _utf8_leaves(tree: ec.BlockTree) -> list[bytes]:
+    """Raw payloads of the DATA leaves of a string tree, in order."""
+    leaves: list[bytes] = []
+    link_tree = LinkTree(tree.root, tree.outlinks.fetch, ec.EntryType.DATA1)
+    for _, leaf in link_tree.collect_leaves():
+        assert isinstance(leaf, ec.Data)
+        leaves.append(bytes(leaf.data))
+    return leaves
 
 
 class TestBuildDataArray:
@@ -142,6 +154,81 @@ class TestBuildDataArrayFromBuffer:
                 align=1,
                 stride=ec.SIZE_MAX + 1,
             )
+
+
+class TestBuildUtf8DataArray:
+    """String chunking: a link tree whose every DATA leaf is valid UTF-8."""
+
+    def test_empty(self) -> None:
+        tree = build_utf8_data_array("")
+
+        assert isinstance(tree.root, ec.Data)
+        assert tree.root.stride == 1
+        assert tree.root.element_count() == 0
+        assert not tree.outlinks.blocks
+
+    def test_single_block(self) -> None:
+        tree = build_utf8_data_array("hello")
+
+        assert isinstance(tree.root, ec.Data)
+        assert tree.root.align == 1
+        assert bytes(tree.root.data) == b"hello"
+        assert not tree.outlinks.blocks
+
+    def test_full_block_is_not_split(self) -> None:
+        tree = build_utf8_data_array("a" * ec.SIZE_MAX)
+
+        assert isinstance(tree.root, ec.Data)
+        assert tree.root.element_count() == ec.SIZE_MAX
+
+    def test_one_byte_over_limit_is_split_evenly(self) -> None:
+        leaves = _utf8_leaves(build_utf8_data_array("a" * (ec.SIZE_MAX + 1)))
+
+        assert len(leaves) == 2
+        assert b"".join(leaves) == b"a" * (ec.SIZE_MAX + 1)
+        # plain ASCII, so no cut needs snapping: the chunks are as fair as can be
+        assert max(map(len, leaves)) - min(map(len, leaves)) <= 1
+
+    def test_chunk_count_is_conservative(self) -> None:
+        # Each chunk keeps 3 bytes of slack for codepoints overflowing past the
+        # ideal cut, so 2 * SIZE_MAX bytes take 3 blocks instead of 2.
+        leaves = _utf8_leaves(build_utf8_data_array("a" * (2 * ec.SIZE_MAX)))
+
+        assert len(leaves) == 3
+        assert max(map(len, leaves)) <= ec.SIZE_MAX
+        assert max(map(len, leaves)) - min(map(len, leaves)) <= 7
+
+    @pytest.mark.parametrize("prefix_len", range(4))
+    def test_codepoint_boundary(self, prefix_len: int) -> None:
+        """The ideal cut must be snapped forward off a continuation byte.
+
+        All codepoints are four bytes, so valid split points are exactly the
+        offsets congruent to `prefix_len` mod 4. The four prefixes cover every
+        byte-boundary phase; three of them put the ideal cut inside an emoji,
+        where a leaf has to decode only because the cut was snapped.
+        """
+        value = "x" * prefix_len + "😀" * ((ec.SIZE_MAX // 4) + 2)
+        leaves = _utf8_leaves(build_utf8_data_array(value))
+
+        assert len(leaves) == 2
+        assert b"".join(leaves) == value.encode()
+        for leaf in leaves:
+            leaf.decode("utf-8")
+        assert max(map(len, leaves)) <= ec.SIZE_MAX
+        assert max(map(len, leaves)) - min(map(len, leaves)) <= 7
+
+    def test_mixed_width_codepoints(self) -> None:
+        # A 1/2/3/4-byte rotation shifts the phase at every cut, so each of the
+        # three cuts has to be snapped.
+        value = "x" + "aé€😀" * 3000
+        leaves = _utf8_leaves(build_utf8_data_array(value))
+
+        assert len(leaves) > 2
+        assert b"".join(leaves) == value.encode()
+        for leaf in leaves:
+            leaf.decode("utf-8")
+        assert max(map(len, leaves)) <= ec.SIZE_MAX
+        assert max(map(len, leaves)) - min(map(len, leaves)) <= 7
 
 
 class TestBuildTableArray:

@@ -21,6 +21,7 @@ from .data_model.array import (
     BytestringType,
     DataArrayType,
     TableArrayType,
+    Utf8Type,
 )
 from .data_model.common import FetchFn, FieldType
 from .data_model.struct import LazyStructMapping, StructField, StructType
@@ -95,11 +96,7 @@ def _bool_decode(value: int) -> bool:
 
 Bool: FieldType[bool] = _adapt(U8, encode=int, decode=_bool_decode)
 Bytes: FieldType[bytes] = BytestringType()
-String: FieldType[str] = _adapt(
-    Bytes,
-    encode=lambda value: value.encode("utf-8"),
-    decode=lambda value: value.decode("utf-8"),
-)
+String: FieldType[str] = Utf8Type()
 
 
 @t.overload

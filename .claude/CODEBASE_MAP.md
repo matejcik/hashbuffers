@@ -32,11 +32,11 @@ Core layers, bottom-up:
 
 | Module | Responsibility |
 |---|---|
-| `util.py` | `align_up`, `chunk_even_sized`, `pack_flat_array`/`unpack_flat_array`, `bit_length` |
+| `util.py` | `align_up`, `chunk_even_sized` (generic fair chunking), `pack_flat_array`/`unpack_flat_array`, `bit_length` |
 | `codec.py` | Single-block codec: `Entry`/`EntryType`, `BlockHeader`, `Link`, arrays (`Data`, `Table` of `Slot`, `Links`), `Block`/`DataBlock`/`TableBlock`/`LinksBlock`, `OutlinkedBlock`, `BlockStore`, `BlockTree`, and fitting (`fit_struct`, `fit_table`) |
-| `arrays.py` | `LinkTree` (binary search over cumulative limits, one-link roots, descent-depth and leaf-type checks), `TreeArray`, builders `build_data_array`, `build_data_array_from_buffer`, `build_table_array`, `linktree_reduce` |
-| `data_model/` | Typed field encode/decode. `common.py`: `FieldType`, `FixedFieldType`, `FetchFn`, `resolve_outlink`/`maybe_resolve_outlink`. `primitive.py`: compact `PrimitiveInt`, fixed-size `PrimitiveFloat`, singletons `U8`…`U64`, `I8`…`I64`, `F32`/`F64`. `array.py`: `FixedArrayType`, `DataArrayType`, `BytestringType`, `TableArrayType`. `struct.py`: `StructType`, `StructField`, `LazyStructMapping`, `LazyLink`. `adapter.py`: `AdapterCodec`, `AdapterFieldType` |
-| `schema.py` | DSL: `HashBuffer`, `Field(index, type, required=, inline=)`, `Array`, `Bool`, `Bytes`, `String`, `EnumType`, primitive singletons; `STRUCT_ID` classvar |
+| `arrays.py` | `LinkTree` (binary search over cumulative limits, one-link roots, descent-depth and leaf-type checks), `TreeArray`, builders `build_data_array`, `build_data_array_from_buffer`, `build_utf8_data_array` (self-contained codepoint-aware chunking, `UTF8_PAYLOAD_MAX`), `build_table_array`, `linktree_reduce` |
+| `data_model/` | Typed field encode/decode. `common.py`: `FieldType`, `FixedFieldType`, `FetchFn`, `resolve_outlink`/`maybe_resolve_outlink`. `primitive.py`: compact `PrimitiveInt`, fixed-size `PrimitiveFloat`, singletons `U8`…`U64`, `I8`…`I64`, `F32`/`F64`. `array.py`: `FixedArrayType`, `DataArrayType`, `BytestringType`, `Utf8Type` (per-leaf UTF-8 chunking), `TableArrayType`. `struct.py`: `StructType`, `StructField`, `LazyStructMapping`, `LazyLink`. `adapter.py`: `AdapterCodec`, `AdapterFieldType` |
+| `schema.py` | DSL: `HashBuffer`, `Field(index, type, required=, inline=)`, `Array`, `Bool`, `Bytes`, `String` (backed by `Utf8Type`), `EnumType`, primitive singletons; `STRUCT_ID` classvar |
 | `schema_json.py` | JSON IR: `dump_schema`/`dump_schema_json`, `load_schema`/`load_schema_json`, `LoadedSchema.decode_root`, `FieldConstraints` |
 | `trezorproto.py` | Bridge from trezorlib protobuf `MessageType`: `serialize`, `deserialize`, `message_from_json`; protobuf tags become field indices (`tag - 1`) |
 | `inspector.py` | Fault-tolerant block dump: `inspect_block`, `inspect_and_format`, `InspectionResult`; decodes without validation, then validates separately; stops descending at `max_depth` |

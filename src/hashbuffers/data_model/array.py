@@ -9,6 +9,7 @@ from ..arrays import (
     build_data_array,
     build_data_array_from_buffer,
     build_table_array,
+    build_utf8_data_array,
 )
 from ..util import pack_flat_array, unpack_flat_array
 from .common import FetchFn, FieldType, FixedFieldType, maybe_resolve_outlink
@@ -62,6 +63,24 @@ class BytestringType(FieldType[bytes]):
             assert isinstance(leaf, ec.Data)
             result.extend(leaf.data)
         return bytes(result)
+
+    def is_outlinkable(self) -> bool:
+        return True
+
+
+class Utf8Type(FieldType[str]):
+    """A UTF-8 string. Every split DATA leaf is a valid UTF-8 string."""
+
+    def encode(self, value: str) -> ec.BlockTree:
+        return build_utf8_data_array(value)
+
+    def decode(self, entry: ec.Array, fetch: FetchFn) -> str:
+        tree = LinkTree(entry, fetch, ec.EntryType.DATA1)
+        parts = []
+        for _, leaf in tree.collect_leaves():
+            assert isinstance(leaf, ec.Data)
+            parts.append(bytes(leaf.data).decode("utf-8"))
+        return "".join(parts)
 
     def is_outlinkable(self) -> bool:
         return True

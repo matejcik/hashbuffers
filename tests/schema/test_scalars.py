@@ -6,6 +6,8 @@ from enum import IntEnum
 
 import pytest
 
+from hashbuffers import codec as ec
+from hashbuffers.arrays import LinkTree
 from hashbuffers.data_model.adapter import AdapterCodec, AdapterFieldType
 from hashbuffers.data_model.array import BytestringType, TableArrayType
 from hashbuffers.schema import (
@@ -255,6 +257,35 @@ class TestStringType:
         obj = WithString(name="hello\0world")
         decoded = WithString.decode(*obj.encode())
         assert decoded.name == obj.name
+
+    def test_long_string_splits_at_codepoint_boundaries(self):
+        """A schema-level String must use UTF-8-aware chunking.
+
+        The chunking itself is exercised in depth by tests/arrays/test_build.py;
+        this only checks that the schema type is wired to that builder.
+        """
+
+        class WithString(HashBuffer):
+            text: str | None = Field(0, String, required=False)
+
+        value = "😀" * ((ec.SIZE_MAX // 4) + 2)
+        root, store = WithString(text=value).encode()
+
+        block = ec.Block.decode(root)
+        assert isinstance(block.body, ec.Table)
+        member = block.body.slots[0].decode()
+        assert isinstance(member, ec.Array)
+        tree = LinkTree(member, store.fetch, ec.EntryType.DATA1)
+        leaves: list[bytes] = []
+        for _, leaf in tree.collect_leaves():
+            assert isinstance(leaf, ec.Data)
+            leaves.append(bytes(leaf.data))
+
+        assert len(leaves) > 1
+        assert b"".join(leaves) == value.encode()
+        for leaf in leaves:
+            leaf.decode("utf-8")
+        assert WithString.decode(root, store).text == value
 
 
 class TestAdapterFieldType:

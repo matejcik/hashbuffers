@@ -610,6 +610,8 @@ NOT byte-splitting. Each sub-array by itself MUST be a valid array -- note in
 particular when splitting `DATA` arrays, the split needs to be at element
 boundary.
 
+Schema may impose additional constraints on the split points.
+
 `TABLE` elements can have different sizes, so there is no concept of "fair"
 chunking. The following trivial greedy-packing algorithm SHOULD be used: add
 elements to a new `TABLE` one by one, until the table's byte size would exceed
@@ -643,8 +645,9 @@ chunking is possible. It has the following properties:
 a. number of chunks is minimal, and
 b. element count of any two chunks differs by at most 1.
 
-The following pseudo-code implements this fair chunking algorithm. Writers
-SHOULD use this algorithm or a similar one with the same properties.
+The following pseudo-code implements a fair chunking algorithm, which is
+applicable when any element boundary is a valid split point. Writers SHOULD use
+this algorithm or a similar one with analogous properties.
 
 In particular, using this algorithm for `LINKS` layers of a link tree guarantees
 that:

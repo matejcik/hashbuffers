@@ -1,7 +1,9 @@
 """Tests for data_model.array field types."""
 
+import pytest
+
 from hashbuffers import codec as ec
-from hashbuffers.data_model.array import BytestringType, TableArrayType
+from hashbuffers.data_model.array import BytestringType, TableArrayType, Utf8Type
 from hashbuffers.data_model.primitive import U32
 from hashbuffers.data_model.struct import StructField, StructType
 
@@ -46,6 +48,40 @@ class TestBytestringType:
             assert block.header.data_size <= ec.SIZE_MAX
 
         assert bt.decode(tree.root, tree.outlinks.fetch) == payload
+
+
+class TestUtf8Type:
+    def test_encode_decode_roundtrip(self):
+        ut = Utf8Type()
+        tree = ut.encode("hello \u2603")
+        assert ut.decode(tree.root, tree.outlinks.fetch) == "hello \u2603"
+
+    def test_long_string_roundtrip(self):
+        ut = Utf8Type()
+        value = "a" * 4098 + "€" + "b" * 4098
+        tree = ut.encode(value)
+
+        # the value is chosen so that the leaf split lands inside the euro sign
+        assert isinstance(tree.root, ec.Links)
+        assert ut.decode(tree.root, tree.outlinks.fetch) == value
+
+    def test_invalid_utf8_decode_rejected(self):
+        ut = Utf8Type()
+        bt = BytestringType()
+        tree = bt.encode(b"\xff")
+        with pytest.raises(UnicodeDecodeError):
+            ut.decode(tree.root, tree.outlinks.fetch)
+
+    def test_codepoint_split_across_leaves_rejected(self):
+        ut = Utf8Type()
+        bt = BytestringType()
+        data = b"a" * 4098 + "€".encode() + b"b" * 4098
+        tree = bt.encode(data)
+        with pytest.raises(UnicodeDecodeError):
+            ut.decode(tree.root, tree.outlinks.fetch)
+
+    def test_is_outlinkable(self):
+        assert Utf8Type().is_outlinkable()
 
 
 class TestTableArrayType:
