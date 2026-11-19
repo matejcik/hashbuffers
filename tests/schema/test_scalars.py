@@ -275,7 +275,7 @@ class TestStringType:
         assert isinstance(block.body, ec.Table)
         member = block.body.slots[0].decode()
         assert isinstance(member, ec.Array)
-        tree = LinkTree(member, store.fetch, ec.EntryType.DATA1)
+        tree = LinkTree(member, store.fetch, ec.EntryType.DATA)
         leaves: list[bytes] = []
         for _, leaf in tree.collect_leaves():
             assert isinstance(leaf, ec.Data)

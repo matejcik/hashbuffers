@@ -13,8 +13,6 @@ from io import BytesIO
 
 import typing_extensions as tx
 
-from .util import align_up
-
 
 class Reader(BytesIO):
     def __init__(self, data: tx.Buffer):
@@ -101,35 +99,19 @@ class EntryType(IntEnum):
     NULL = 0b000
     TABLE = 0b001
     LINKS = 0b010
-    RESERVED = 0b011
+    DATA = 0b011
 
-    DATA1 = 0b100
-    DATA2 = 0b101
-    DATA4 = 0b110
-    RESERVED_DATA8 = 0b111
-
-    @property
-    def align(self) -> int:
-        return ENTRY_TYPE_ALIGN_TABLE[self]
+    # All values with the high bit set are reserved.
+    RESERVED_4 = 0b100
+    RESERVED_5 = 0b101
+    RESERVED_6 = 0b110
+    RESERVED_7 = 0b111
 
     def is_reserved(self) -> bool:
-        return self in (EntryType.RESERVED, EntryType.RESERVED_DATA8)
+        return bool(self & 0b100)
 
 
-ENTRY_TYPE_ALIGN_TABLE: dict[EntryType, int] = {
-    EntryType.NULL: 1,
-    EntryType.TABLE: 4,
-    EntryType.LINKS: 4,
-    EntryType.DATA1: 1,
-    EntryType.DATA2: 2,
-    EntryType.DATA4: 4,
-    EntryType.RESERVED: 1,
-    EntryType.RESERVED_DATA8: 1,
-}
-
-LEAF_TYPES: frozenset[EntryType] = frozenset(
-    {EntryType.TABLE, EntryType.DATA1, EntryType.DATA2, EntryType.DATA4}
-)
+LEAF_TYPES: frozenset[EntryType] = frozenset({EntryType.TABLE, EntryType.DATA})
 
 
 @dataclass
@@ -140,10 +122,6 @@ class Entry:
     def __post_init__(self) -> None:
         if not 0 <= self.value <= VALUE_MAX:
             raise ValueError(f"Value {self.value} is out of bounds (0-{VALUE_MAX})")
-
-    @property
-    def align(self) -> int:
-        return self.type.align
 
     @classmethod
     def from_int(cls, num: int) -> t.Self:
@@ -240,9 +218,6 @@ class Array(t.Sequence[E]):
     def element_count(self) -> int:
         return len(self)
 
-    def get_align(self) -> int:
-        return self.entry_type().align
-
     def get_nesting_depth(self) -> int:
         return 0
 
@@ -302,30 +277,17 @@ class Array(t.Sequence[E]):
 
 @dataclass(kw_only=True)
 class Data(Array[memoryview]):
-    align: int
     stride: int
     data: memoryview
 
-    ENTRY_TYPES = (EntryType.DATA1, EntryType.DATA2, EntryType.DATA4)
-
-    ALIGN_TO_TYPE: t.ClassVar[dict[int, EntryType]] = {
-        1: EntryType.DATA1,
-        2: EntryType.DATA2,
-        4: EntryType.DATA4,
-    }
+    ENTRY_TYPES = (EntryType.DATA,)
 
     def __len__(self) -> int:
         return len(self.data) // self.stride
 
     def validate(self) -> None:
         if not 0 < self.stride <= SIZE_MAX:
-            raise ValueError(f"Stride {self.stride} is out of bounds (0-{SIZE_MAX})")
-        if self.align not in self.ALIGN_TO_TYPE:
-            raise ValueError(f"Invalid align: {self.align}")
-        if self.stride % self.align != 0:
-            raise ValueError(
-                f"Stride {self.stride} is not a multiple of align {self.align}"
-            )
+            raise ValueError(f"Stride {self.stride} is out of bounds (1-{SIZE_MAX})")
         if len(self.data) % self.stride != 0:
             raise ValueError(
                 f"Data length {len(self.data)} is not a multiple of stride {self.stride}"
@@ -337,18 +299,15 @@ class Data(Array[memoryview]):
     def byte_size(self) -> int:
         return len(self.data)
 
-    def entry_type(self) -> EntryType:
-        return self.ALIGN_TO_TYPE[self.align]
-
     def block_header_field(self) -> int:
         return self.stride
 
     @classmethod
     def decode_impl(cls, entry: Entry, data: tx.Buffer, depth: int) -> t.Self:
         # `stride` is not stored on the wire for a headerless span; the schema
-        # supplies the real value. `alignment` is implied by the entry type.
-        align = entry.align
-        return cls(align=align, stride=align, data=memoryview(data))
+        # supplies the real value via `FieldType.configure`. Until then, treat
+        # the span as plain bytes.
+        return cls(stride=1, data=memoryview(data))
 
     def getitem_impl(self, index: slice) -> t.Sequence[memoryview]:
         result = []
@@ -358,8 +317,8 @@ class Data(Array[memoryview]):
         return result
 
     @classmethod
-    def empty(cls, align: int) -> t.Self:
-        return cls(align=align, stride=align, data=memoryview(b""))
+    def empty(cls, stride: int = 1) -> t.Self:
+        return cls(stride=stride, data=memoryview(b""))
 
 
 @dataclass
@@ -381,10 +340,6 @@ class Slot:
 
     def __len__(self) -> int:
         return len(self.body_bytes)
-
-    @property
-    def align(self) -> int:
-        return self.entry.align
 
     def is_null(self) -> bool:
         return self.entry.type is EntryType.NULL
@@ -436,12 +391,7 @@ class Table(Array[Slot]):
         return self.depth
 
     def byte_size(self) -> int:
-        vtable_size = len(self.slots) * 2
-        cursor = vtable_size
-        for slot in self.slots:
-            cursor = align_up(cursor, slot.align)
-            cursor += len(slot)
-        return cursor
+        return len(self.slots) * 2 + sum(len(slot) for slot in self.slots)
 
     @classmethod
     def decode_impl(cls, entry: Entry, data: tx.Buffer, depth: int) -> t.Self:
@@ -475,7 +425,7 @@ class Table(Array[Slot]):
                 raise ValueError(
                     f"Table entry offset {e.value} is invalid (bounds {prev_value}-{byte_size})"
                 )
-            prev_value = align_up(e.value, e.align)
+            prev_value = e.value
 
         entries.append(Entry(EntryType.NULL, byte_size))
         slots = []
@@ -483,7 +433,6 @@ class Table(Array[Slot]):
         # loops entries+1 times. the last artificial entry is never processed as
         # cur_entry because the loop ends.
         for next_entry in entries[1:]:
-            _padding = r.read_until(align_up(cur_entry.value, cur_entry.align))
             entry_data = r.read_until(next_entry.value)
             slots.append(Slot(cur_entry, memoryview(entry_data), depth - 1))
             cur_entry = next_entry
@@ -516,21 +465,18 @@ class Table(Array[Slot]):
     def encode_into(self, writer: t.BinaryIO) -> int:
         writer_start = writer.tell()
 
-        # pass 1: build vtable
+        # pass 1: build vtable. Each entry stores the start of its element;
+        # elements are packed with no padding.
         cursor = len(self.slots) * 2
         for member in self.slots:
             writer.write(member.entry.with_value(cursor).encode())
-            cursor = align_up(cursor, member.align) + len(member.body_bytes)
+            cursor += len(member.body_bytes)
 
         assert writer.tell() - writer_start == len(self.slots) * 2
         end_offset = cursor
 
         # pass 2: write data
         for member in self.slots:
-            cursor = writer.tell()
-            padding = align_up(cursor, member.align) - cursor
-            assert 0 <= padding < 4
-            writer.write(b"\0" * padding)
             writer.write(member.body_bytes)
 
         assert end_offset == writer.tell() - writer_start
@@ -745,7 +691,7 @@ class Block(t.Generic[T]):
 
 
 class DataBlock(Block[Data]):
-    TYPES = (EntryType.DATA1, EntryType.DATA2, EntryType.DATA4)
+    TYPES = (EntryType.DATA,)
 
     @property
     def stride(self) -> int:
@@ -817,9 +763,9 @@ def _outlink_mandatory(
         if elem.get_nesting_depth() >= NESTING_DEPTH_MAX:
             # the element is nested too deep: outlink it
             elems[i] = _outlink_pointer(elem, store)
-        if align_up(2, elem.get_align()) + elem.byte_size() > SIZE_MAX:
-            # the element would not fit as a single-element TABLE: entry size
-            # plus mandatory alignment padding push the table over SIZE_MAX
+        if elem.byte_size() + 2 > SIZE_MAX:
+            # the element would not fit as a single-element TABLE:
+            # its size plus the 2-byte entry push the table over SIZE_MAX
             elems[i] = _outlink_pointer(elem, store)
 
 
@@ -853,10 +799,10 @@ def fit_struct(elems: list[Array | InlineArray | None]) -> BlockTree:
     table = Table(depth=0, slots=slots)
 
     # step 3: outlink members starting with the largest, until the table fits in
-    # a block. Outlinkable members are sorted in descending order by the triple
-    # (byte_size, alignment, index).
+    # a block. Outlinkable members are sorted in descending order by the pair
+    # (byte_size, index).
     outlinkable = [i for i, m in enumerate(slots) if m.is_outlinkable()]
-    outlinkable.sort(key=lambda i: (len(slots[i]), slots[i].align, i))
+    outlinkable.sort(key=lambda i: (len(slots[i]), i))
     while table.byte_size() > SIZE_MAX:
         if not outlinkable:
             raise ValueError("Cannot fit table entries in block")
@@ -880,37 +826,15 @@ def fit_table(elems: list[Array]) -> BlockTree:
     _outlink_mandatory(elems, store)
 
     slots: list[Slot] = []
-    # step 2: build table element by element. Adding an entry extends the
-    # vtable, which shifts every span and can change alignment padding. Instead
-    # of recomputing in full, we take advantage of the fact that there can be
-    # only two padding offsets. The vtable length is either even or odd, meaning
-    # `vtable_len % MAX_ALIGN` is either 0 or 2. We keep track of two cursors,
-    # one for each version of the heap.
-    cursor_vt_even = 0
-    cursor_vt_odd = 2
-    for n_elems, elem in enumerate(elems, start=1):
-        # start=1 because we want n_elems == len(slots)
-
+    # step 2: build table element by element (greedy packing). Each element
+    # costs its byte size plus a 2-byte entry.
+    byte_size = 0
+    for elem in elems:
         slot = Slot.new(elem)
-        slots.append(slot)
-
-        # at each step, increment both cursors by aligning-up the current value
-        # and adding the length of the current slot
-        cursor_vt_even = align_up(cursor_vt_even, slot.align) + len(slot)
-        cursor_vt_odd = align_up(cursor_vt_odd, slot.align) + len(slot)
-
-        # calculate actual byte size by taking the cursor matching the current
-        # element parity (aka heap size), and adding the actual vtable length to
-        # it...
-        if n_elems % 2 == 0:
-            byte_size = cursor_vt_even + 2 * n_elems
-        else:
-            # ...and correct for the starting +2 by subtracting it here
-            byte_size = cursor_vt_odd + 2 * n_elems - 2
-
+        byte_size += 2 + len(slot)
         if byte_size > SIZE_MAX:
-            slots.pop()
             break
+        slots.append(slot)
 
     # step 4: finalize.
     # cut off consumed elements, return the result

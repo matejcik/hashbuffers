@@ -51,8 +51,8 @@ def _counted_fetch(store: ec.BlockStore):
 
 def test_inline_rejects_link_tree():
     array_type = DataArrayType(U8.as_fixed())
-    left = ec.Data(data=memoryview(bytes([1, 2])), align=1, stride=1)
-    right = ec.Data(data=memoryview(bytes([3])), align=1, stride=1)
+    left = ec.Data(data=memoryview(bytes([1, 2])), stride=1)
+    right = ec.Data(data=memoryview(bytes([3])), stride=1)
     left_link = ec.OutlinkedBlock.outlink(left)
     right_link = ec.OutlinkedBlock.outlink(right)
     links = ec.Links(

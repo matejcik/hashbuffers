@@ -21,10 +21,6 @@ class TestFixedArrayTypeInit:
         fa = FixedArrayType(U32_FIXED, 3)
         assert fa.get_size() == 12  # 3 * 4
 
-    def test_get_alignment(self):
-        fa = FixedArrayType(U32_FIXED, 3)
-        assert fa.get_alignment() == 4
-
 
 class TestFixedArrayTypeEncodeBytes:
     def test_roundtrip(self):

@@ -11,8 +11,8 @@ from hashbuffers import codec as ec
 from hashbuffers.data_model.primitive import U8
 
 
-def data(size: int, align: int = 1, fill: int = 0) -> ec.Data:
-    return ec.Data(align=align, stride=align, data=memoryview(bytes([fill]) * size))
+def data(size: int, fill: int = 0) -> ec.Data:
+    return ec.Data(stride=1, data=memoryview(bytes([fill]) * size))
 
 
 def slot_types(array: ec.Array) -> list[ec.EntryType]:
@@ -44,9 +44,9 @@ class TestFitStruct:
     def test_small_members_stay_embedded(self):
         tree = ec.fit_struct([data(10), None, data(20)])
         assert slot_types(tree.root) == [
-            ec.EntryType.DATA1,
+            ec.EntryType.DATA,
             ec.EntryType.NULL,
-            ec.EntryType.DATA1,
+            ec.EntryType.DATA,
         ]
         assert tree.outlinks.blocks == {}
 
@@ -63,8 +63,8 @@ class TestFitStruct:
         """Members that fit alone but not together are outlinked largest-first."""
         tree = ec.fit_struct([data(100), data(4000), data(5000)])
         assert slot_types(tree.root) == [
-            ec.EntryType.DATA1,
-            ec.EntryType.DATA1,
+            ec.EntryType.DATA,
+            ec.EntryType.DATA,
             ec.EntryType.LINKS,
         ]
         assert table_of(tree.root).byte_size() <= ec.SIZE_MAX
@@ -74,7 +74,7 @@ class TestFitStruct:
         tree = ec.fit_struct([data(4000, fill=i) for i in range(10)])
         root = table_of(tree.root)
         assert root.byte_size() <= ec.SIZE_MAX
-        embedded = [t for t in slot_types(root) if t == ec.EntryType.DATA1]
+        embedded = [t for t in slot_types(root) if t == ec.EntryType.DATA]
         outlinked = [t for t in slot_types(root) if t == ec.EntryType.LINKS]
         # as many members as fit stay embedded; the rest are outlinked
         assert len(embedded) + len(outlinked) == 10
@@ -88,9 +88,13 @@ class TestFitStruct:
 
     def test_table_at_nesting_depth_max_is_outlinked(self):
         """wire-format-codec.md § Nesting depth: a TABLE whose depth is
-        NESTING_DEPTH_MAX MUST be outlinked."""
+        NESTING_DEPTH_MAX MUST be outlinked.
+
+        wire-format-schema.md § Construction and fitting: this applies even when
+        the TABLE is 36 bytes or less, which a chain of minimal tables is."""
         inner = deep_table(ec.NESTING_DEPTH_MAX)
         assert inner.depth == ec.NESTING_DEPTH_MAX
+        assert inner.byte_size() <= ec.Link.SIZE
         tree = ec.fit_struct([inner])
         assert slot_types(tree.root) == [ec.EntryType.LINKS]
         assert len(tree.outlinks.blocks) == 1
@@ -99,7 +103,7 @@ class TestFitStruct:
         """A LINKS array already at DESCENT_DEPTH_MAX cannot be outlinked."""
         links = ec.Links(
             descent_depth=ec.DESCENT_DEPTH_MAX,
-            leaf_type=ec.EntryType.DATA1,
+            leaf_type=ec.EntryType.DATA,
             links=[
                 ec.Link(bytes([i]) * 32, i + 1)
                 for i in range(ec.SIZE_MAX // ec.Link.SIZE)
@@ -129,7 +133,7 @@ class TestFitTable:
     def test_all_elements_fit(self):
         elems: list[ec.Array] = [data(10), data(20)]
         tree = ec.fit_table(elems)
-        assert slot_types(tree.root) == [ec.EntryType.DATA1, ec.EntryType.DATA1]
+        assert slot_types(tree.root) == [ec.EntryType.DATA, ec.EntryType.DATA]
         assert elems == []
 
     def test_greedy_packing_leaves_remainder(self):
@@ -137,8 +141,9 @@ class TestFitTable:
         elems: list[ec.Array] = [data(1) for _ in range(4000)]
         tree = ec.fit_table(elems)
         root = table_of(tree.root)
+        # each element costs its 1-byte span plus a 2-byte entry
+        assert len(root.slots) == ec.SIZE_MAX // 3
         assert root.byte_size() <= ec.SIZE_MAX
-        assert 0 < len(root.slots) < 4000
         # unconsumed elements stay for the caller to pack into the next TABLE
         assert len(elems) == 4000 - len(root.slots)
 

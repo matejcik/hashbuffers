@@ -6,7 +6,7 @@ from hashbuffers import codec as ec
 
 
 def outlink(size: int = 4, fill: int = 0) -> ec.OutlinkedBlock:
-    array = ec.Data(align=1, stride=1, data=memoryview(bytes([fill]) * size))
+    array = ec.Data(stride=1, data=memoryview(bytes([fill]) * size))
     return ec.OutlinkedBlock.outlink(array)
 
 

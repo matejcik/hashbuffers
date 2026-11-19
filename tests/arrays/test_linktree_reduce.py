@@ -11,7 +11,7 @@ from hashbuffers.arrays import limits_to_cumulative, linktree_reduce
 
 
 def make_leaf(data: bytes = b"x") -> ec.Data:
-    return ec.Data(data=memoryview(data), align=1, stride=1)
+    return ec.Data(data=memoryview(data), stride=1)
 
 
 class TestLinktreeReduce:
@@ -29,7 +29,7 @@ class TestLinktreeReduce:
         result = linktree_reduce(leaves)
         assert isinstance(result.root, ec.Links)
         assert result.root.descent_depth == 0
-        assert result.root.leaf_type == ec.EntryType.DATA1
+        assert result.root.leaf_type == ec.EntryType.DATA
 
     def test_many_elements(self):
         leaves = [make_leaf() for _ in range(50)]

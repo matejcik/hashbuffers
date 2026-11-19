@@ -11,8 +11,8 @@ from ..arrays import (
     build_table_array,
     build_utf8_data_array,
 )
-from ..util import pack_flat_array, unpack_flat_array
-from .common import FetchFn, FieldType, FixedFieldType, maybe_resolve_outlink
+from ..util import unpack_flat_array
+from .common import FetchFn, FieldType, FixedFieldType, is_outlink, resolve_outlink
 
 T = t.TypeVar("T")
 E = t.TypeVar("E")
@@ -25,16 +25,12 @@ class FixedArrayType(FixedFieldType[t.Sequence[T]]):
     def __init__(self, element_type: FixedFieldType[T], count: int) -> None:
         self.element_type = element_type
         self.count = count
-        self.stride = element_type.get_stride()
 
-        if not 0 <= (self.count * self.stride) <= ec.SIZE_MAX:
-            raise ValueError(f"Array size {self.count * self.stride} is too large")
+        if not 0 <= self.get_size() <= ec.SIZE_MAX:
+            raise ValueError(f"Array size {self.get_size()} is too large")
 
     def get_size(self) -> int:
         return self.element_type.get_size() * self.count
-
-    def get_alignment(self) -> int:
-        return self.element_type.get_alignment()
 
     def encode_bytes(self, value: t.Sequence[T]) -> bytes:
         if len(value) != self.count:
@@ -42,22 +38,23 @@ class FixedArrayType(FixedFieldType[t.Sequence[T]]):
                 f"FixedArray expects {self.count} elements, got {len(value)}"
             )
         byte_values = [self.element_type.encode_bytes(v) for v in value]
-        return pack_flat_array(byte_values, self.stride)
+        assert all(len(bv) == self.element_type.get_size() for bv in byte_values)
+        return b"".join(byte_values)
 
     def decode_bytes(self, data: tx.Buffer) -> t.Sequence[T]:
         data_len = len(memoryview(data))
         if data_len != self.get_size():
             raise ValueError(f"Expected {self.get_size()} bytes, got {data_len}")
-        byte_values = unpack_flat_array(data, self.element_type.get_size(), self.stride)
+        byte_values = unpack_flat_array(data, self.element_type.get_size())
         return [self.element_type.decode_bytes(v) for v in byte_values]
 
 
 class BytestringType(FieldType[bytes]):
     def encode(self, value: bytes) -> ec.BlockTree:
-        return build_data_array_from_buffer(value, align=1, stride=1)
+        return build_data_array_from_buffer(value, stride=1)
 
     def decode(self, entry: ec.Array, fetch: FetchFn) -> bytes:
-        tree = LinkTree(entry, fetch, ec.EntryType.DATA1)
+        tree = LinkTree(entry, fetch, ec.EntryType.DATA)
         result = bytearray()
         for _, leaf in tree.collect_leaves():
             assert isinstance(leaf, ec.Data)
@@ -75,7 +72,7 @@ class Utf8Type(FieldType[str]):
         return build_utf8_data_array(value)
 
     def decode(self, entry: ec.Array, fetch: FetchFn) -> str:
-        tree = LinkTree(entry, fetch, ec.EntryType.DATA1)
+        tree = LinkTree(entry, fetch, ec.EntryType.DATA)
         parts = []
         for _, leaf in tree.collect_leaves():
             assert isinstance(leaf, ec.Data)
@@ -103,28 +100,28 @@ class DataArrayType(FieldType[t.Sequence[T]]):
 
     def configure(self, entry: ec.Array) -> None:
         if isinstance(entry, ec.Data):
-            entry.stride = self.fixed_field_type.get_stride()
+            entry.stride = self.fixed_field_type.get_size()
 
     def decode(self, entry: ec.Array, fetch: FetchFn) -> t.Sequence[T]:
-        if (
-            isinstance(entry, ec.Data)
-            and entry.stride != self.fixed_field_type.get_stride()
-        ):
-            raise ValueError(
-                f"Expected stride {self.fixed_field_type.get_stride()}, got {entry.stride}"
-            )
+        stride = self.fixed_field_type.get_size()
+        if isinstance(entry, ec.Data):
+            if entry.stride != stride:
+                raise ValueError(f"Expected stride {stride}, got {entry.stride}")
+            # configure() may have changed the stride. re-run validation
+            entry.validate()
         check_count(self.count, entry.element_count())
         return TreeArray(
             entry,
             fetch,
-            ec.Data.ALIGN_TO_TYPE[self.fixed_field_type.get_alignment()],
+            ec.EntryType.DATA,
             self.fixed_field_type.decode_bytes,
         )
 
     def encode(self, value: t.Sequence[T]) -> ec.BlockTree:
         check_count(self.count, len(value))
         data = [self.fixed_field_type.encode_bytes(v) for v in value]
-        return build_data_array(data, align=self.fixed_field_type.get_alignment())
+        assert all(len(d) == self.fixed_field_type.get_size() for d in data)
+        return build_data_array(data, stride=self.fixed_field_type.get_size())
 
     def as_fixed(self) -> FixedArrayType[T] | None:
         return self.fixed_array_type
@@ -149,7 +146,12 @@ class TableArrayType(FieldType[t.Sequence[T]]):
             array = entry.decode()
             if array is None:
                 raise ValueError("NULL field in TABLE-array")
-            array = maybe_resolve_outlink(array, fetch)
+            if is_outlink(array):
+                # an outlinked block carries its own aux variables
+                array = resolve_outlink(array[0], fetch)
+            else:
+                # an embedded array gets them from the schema
+                self.field_type.configure(array)
             return self.field_type.decode(array, fetch)
 
         return decode

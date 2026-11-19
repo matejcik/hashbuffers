@@ -15,8 +15,10 @@ A block is a 4-byte header (2-byte tagged entry + 16-bit `metadata`) followed by
 headerless array. `entry.value` is the payload size. `SIZE_MAX = 8188`, so header +
 payload fit in 8192 bytes.
 
-- Entry types: `NULL`, `TABLE`, `LINKS`, `DATA1`, `DATA2`, `DATA4`; `0b011` and
-  `0b111` are reserved.
+- Entry types: `NULL` `0b000`, `TABLE` `0b001`, `LINKS` `0b010`, `DATA` `0b011`;
+  every type with the high bit set (`0b100`–`0b111`) is reserved.
+- No alignment and no padding: an entry's `value` is its span's start offset, and
+  spans are packed back to back. `DATA` elements are opaque; stride is their size.
 - Metadata is type-specific: DATA `stride` (low 13 bits, upper 3 reserved); TABLE
   `struct_id` (`0xffff` = unspecified, `0xff00-0xfffe` reserved); LINKS `leaf_type`
   (3b) + `descent_depth` (3b) + 10 reserved bits.
@@ -32,10 +34,10 @@ Core layers, bottom-up:
 
 | Module | Responsibility |
 |---|---|
-| `util.py` | `align_up`, `chunk_even_sized` (generic fair chunking), `pack_flat_array`/`unpack_flat_array`, `bit_length` |
+| `util.py` | `chunk_even_sized` (generic fair chunking), `pack_flat_array`/`unpack_flat_array` (plain concatenation / split), `bit_length` |
 | `codec.py` | Single-block codec: `Entry`/`EntryType`, `BlockHeader`, `Link`, arrays (`Data`, `Table` of `Slot`, `Links`), `Block`/`DataBlock`/`TableBlock`/`LinksBlock`, `OutlinkedBlock`, `BlockStore`, `BlockTree`, and fitting (`fit_struct`, `fit_table`) |
 | `arrays.py` | `LinkTree` (binary search over cumulative limits, one-link roots, descent-depth and leaf-type checks), `TreeArray`, builders `build_data_array`, `build_data_array_from_buffer`, `build_utf8_data_array` (self-contained codepoint-aware chunking, `UTF8_PAYLOAD_MAX`), `build_table_array`, `linktree_reduce` |
-| `data_model/` | Typed field encode/decode. `common.py`: `FieldType`, `FixedFieldType`, `FetchFn`, `resolve_outlink`/`maybe_resolve_outlink`. `primitive.py`: compact `PrimitiveInt`, fixed-size `PrimitiveFloat`, singletons `U8`…`U64`, `I8`…`I64`, `F32`/`F64`. `array.py`: `FixedArrayType`, `DataArrayType`, `BytestringType`, `Utf8Type` (per-leaf UTF-8 chunking), `TableArrayType`. `struct.py`: `StructType`, `StructField`, `LazyStructMapping`, `LazyLink`. `adapter.py`: `AdapterCodec`, `AdapterFieldType` |
+| `data_model/` | Typed field encode/decode. `common.py`: `FieldType`, `FixedFieldType`, `FetchFn`, `is_outlink`/`resolve_outlink`. `primitive.py`: compact `PrimitiveInt`, fixed-size `PrimitiveFloat`, singletons `U8`…`U64`, `I8`…`I64`, `F32`/`F64`. `array.py`: `FixedArrayType`, `DataArrayType`, `BytestringType`, `Utf8Type` (per-leaf UTF-8 chunking), `TableArrayType`. `struct.py`: `StructType`, `StructField`, `LazyStructMapping`, `LazyLink`. `adapter.py`: `AdapterCodec`, `AdapterFieldType` |
 | `schema.py` | DSL: `HashBuffer`, `Field(index, type, required=, inline=)`, `Array`, `Bool`, `Bytes`, `String` (backed by `Utf8Type`), `EnumType`, primitive singletons; `STRUCT_ID` classvar |
 | `schema_json.py` | JSON IR: `dump_schema`/`dump_schema_json`, `load_schema`/`load_schema_json`, `LoadedSchema.decode_root`, `FieldConstraints` |
 | `trezorproto.py` | Bridge from trezorlib protobuf `MessageType`: `serialize`, `deserialize`, `message_from_json`; protobuf tags become field indices (`tag - 1`) |
@@ -44,9 +46,12 @@ Core layers, bottom-up:
 
 **Schema-supplied aux variables.** A `DATA` block carries `stride` in its header; an
 embedded `DATA` span does not. `FieldType.configure(entry)` lets a type fill in
-schema-derived values before decode (`DataArrayType.configure` sets `Data.stride`), and
-`DataArrayType.decode` rejects a mismatched stride. One-link outlinks are resolved by
-`resolve_outlink`/`maybe_resolve_outlink`; a non-`inline` struct member becomes a
+schema-derived values before decode (`DataArrayType.configure` sets `Data.stride`;
+until then an embedded span decodes with stride 1). `DataArrayType.decode` rejects a
+mismatched stride and a byte size that is not a multiple of it. `configure` is called
+only for embedded arrays (struct members and `TableArrayType` elements), never for an
+outlinked block, whose header stride is checked as-is. One-link outlinks are resolved
+by `is_outlink`/`resolve_outlink`; a non-`inline` struct member becomes a
 `LazyLink` that stores `fetch` and resolves on `get()`. Encoding does not yet enforce
 `inline` — see [KNOWN_ISSUES.md](../KNOWN_ISSUES.md) § 1.
 
@@ -70,8 +75,8 @@ Run `uv run pytest tests/ -v`; per-module coverage mapping is in [CLAUDE.md](../
   `vector_helpers.py`.
 
 **Vectors (`vectors_json/`).** `generate_vectors.py` writes five corpora:
-`positive-codec.json` (24 hand-built codec vectors), `positive-schema.json`
-(34 schema vectors), `negative-codec.json` (47 codec/graph negatives),
+`positive-codec.json` (20 hand-built codec vectors), `positive-schema.json`
+(34 schema vectors), `negative-codec.json` (46 codec/graph negatives),
 `negative-schema.json` (9 schema-level negatives), and `bombs.json` (6 link-DAG
 bombs). `tests/test_vectors_codec.py` and `tests/test_vectors_schema.py` split
 the tests by level; `tests/tools/test_inspector.py` smoke-checks the inspector on
@@ -90,6 +95,17 @@ when a bound fails.
 `hashbuf_build.c` encodes a data, links, or table block. No block store, link
 following, or array splitting. `make test` builds and runs `test_hashbuf`;
 `make sanitize` runs it under ASan/UBSan.
+
+## C unaligned experiment (`c-unaligned/`)
+
+Port of `c/` to the **unaligned** wire format, written before the spec adopted it.
+Entry offsets are plain start offsets, there is no padding, and any non-zero stride
+is legal, all as in the spec. Not yet updated: it still tags `DATA` as `0b100`
+(the spec uses `0b011`). The deltas are in `c-unaligned/README.md`. The API mirrors `c/`, but blocks, tables, and links are
+views read through byte-assembled `hb_rd_*` loads: no overlays or `may_alias`,
+and no host byte-order requirement. `hashbuf_data_open` drops the `type` argument
+and the data builder drops `align`. Tests run at buffer offsets 0–3.
+`make arm` cross-compiles the reader for Cortex-M33.
 
 ## Rust codegen (`codegen/`)
 

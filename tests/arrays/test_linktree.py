@@ -24,7 +24,7 @@ def test_limits_to_cumulative_from_generator():
 
 
 def data_leaf(data: bytes) -> ec.Data:
-    return ec.Data(data=memoryview(data), align=1, stride=1)
+    return ec.Data(data=memoryview(data), stride=1)
 
 
 def assert_leaf_data(array: ec.Array, expected: bytes) -> None:
@@ -36,7 +36,7 @@ def build_links_block(
     leaves: t.Iterable[ec.Array],
     claims: t.Iterable[int] | None = None,
     depth: int = 0,
-    leaf_type: ec.EntryType = ec.EntryType.DATA1,
+    leaf_type: ec.EntryType = ec.EntryType.DATA,
 ) -> ec.BlockTree:
     """Build a LINKS array from children, in order, with cumulative element limits."""
     leaves = list(leaves)
@@ -71,7 +71,7 @@ def link_tree_from_leaf(leaf: ec.Array) -> LinkTree:
 
 
 def link_tree_from_tree(tree: ec.BlockTree) -> LinkTree:
-    return LinkTree(tree.root, tree.outlinks.fetch, ec.EntryType.DATA1)
+    return LinkTree(tree.root, tree.outlinks.fetch, ec.EntryType.DATA)
 
 
 class TestLinkTreeLen:

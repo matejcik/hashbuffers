@@ -4,7 +4,6 @@ from abc import ABC, abstractmethod
 import typing_extensions as tx
 
 from .. import codec as ec
-from ..util import align_up
 
 T = t.TypeVar("T")
 
@@ -69,17 +68,13 @@ class FixedFieldType(ABC, t.Generic[T]):
     """Fixed-size field type.
 
     Represents an element of a DATA array, that is, converts between a value of
-    type T and a fixed-size byte representation of that value.
+    type T and a fixed-size byte representation of that value. The size is the
+    DATA array's stride.
     """
 
     @abstractmethod
     def get_size(self) -> int:
         """Return the byte size of encoded representation of T."""
-        raise NotImplementedError
-
-    @abstractmethod
-    def get_alignment(self) -> int:
-        """Return the alignment of encoded representation of T."""
         raise NotImplementedError
 
     @abstractmethod
@@ -94,15 +89,6 @@ class FixedFieldType(ABC, t.Generic[T]):
         this field's type."""
         raise NotImplementedError
 
-    def get_stride(self) -> int:
-        """Return the length in bytes of an element of a byte array representing
-        this type.
-
-        Includes the necessary padding to align the encoded value to its
-        alignment.
-        """
-        return align_up(self.get_size(), self.get_alignment())
-
 
 def is_outlink(entry: ec.Array) -> t.TypeGuard[ec.Links]:
     """Whether the given array is a single-element outlink."""
@@ -115,13 +101,3 @@ def resolve_outlink(link: ec.Link, fetch: FetchFn) -> ec.Array:
     if block.element_count() != link.limit:
         raise ValueError(f"Expected {link.limit} entries, got {block.element_count()}")
     return block.body
-
-
-def maybe_resolve_outlink(entry: ec.Array, fetch: FetchFn) -> ec.Array:
-    """Resolve a single-element outlink into its target array, if it is one.
-
-    Otherwise, return the original array unchanged.
-    """
-    if not is_outlink(entry):
-        return entry
-    return resolve_outlink(entry[0], fetch)

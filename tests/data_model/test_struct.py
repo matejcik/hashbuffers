@@ -91,7 +91,7 @@ class TestStructTypeDecode:
     def test_block_decoder_rejects_non_table(self):
         st = make_struct_type(StructField(0, "x", U32))
         store = ec.BlockStore()
-        data_block = ec.Data(data=memoryview(b"hello"), align=1, stride=1)
+        data_block = ec.Data(data=memoryview(b"hello"), stride=1)
         with pytest.raises(ValueError, match="Expected TABLE"):
             st.decode(data_block, store.fetch)
 

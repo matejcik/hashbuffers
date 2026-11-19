@@ -164,15 +164,15 @@ class TestLargeArrays:
         assert StringsStruct.decode(block_bytes, store).strings == strings
 
     def test_large_struct_array(self):
-        """700 small structs force a multi-block TABLE array + link tree."""
-        items = [Item(id=i, data=f"d{i}".encode()) for i in range(700)]
+        """1000 small structs force a multi-block TABLE array + link tree."""
+        items = [Item(id=i, data=f"d{i}".encode()) for i in range(1000)]
         obj = Container(items=items)
         block_bytes, store = obj.encode()
         root = assert_link_tree(block_bytes)
-        assert root.element_count() == 700
+        assert root.element_count() == 1000
         decoded = Container.decode(block_bytes, store)
         assert decoded.items is not None
-        assert len(decoded.items) == 700
+        assert len(decoded.items) == 1000
         for i, item in enumerate(decoded.items):
             assert item.id == i
             assert item.data == f"d{i}".encode()

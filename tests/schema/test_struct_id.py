@@ -39,8 +39,9 @@ class TestStructId:
         assert block.body.struct_id == ec.STRUCT_ID_UNSPECIFIED
 
     def test_nested_struct_id_is_propagated(self):
-        # A payload this large forces the nested struct out of the outer table.
-        data, store = Nested(inner=BigInner(data=b"x" * 8184)).encode()
+        # The nested struct (2 + 8185 bytes) fits a block by itself, but not
+        # inside the outer table (2 + 2 + 8185 > SIZE_MAX), so it is outlinked.
+        data, store = Nested(inner=BigInner(data=b"x" * 8185)).encode()
         block = ec.Block.decode(data)
         assert isinstance(block.body, ec.Table)
         assert block.body.struct_id == 0x10

@@ -19,9 +19,7 @@ DEFAULT_MAX_DEPTH = ec.NESTING_DEPTH_MAX
 
 _BLOCK_TYPES = frozenset(
     {
-        ec.EntryType.DATA1,
-        ec.EntryType.DATA2,
-        ec.EntryType.DATA4,
+        ec.EntryType.DATA,
         ec.EntryType.TABLE,
         ec.EntryType.LINKS,
     }
@@ -104,8 +102,6 @@ def _slot_text(slot: dict[str, t.Any]) -> str:
     if kind == "NULL":
         return "NULL"
     text = f"{kind} value={slot['value']} length={slot['length']}"
-    if "align" in slot:
-        text += f" align={slot['align']}"
     if "stride" in slot:
         text += f" stride={slot['stride']}"
     if "data" in slot:
@@ -163,8 +159,8 @@ def _slot_info(slot: ec.Slot, max_depth: int, depth: int) -> dict[str, t.Any]:
     elif isinstance(array, ec.Links):
         info["nested"] = {"type": "LINKS", **_links_details(array)}
     elif isinstance(array, ec.Data):
-        info["align"] = array.align
-        info["stride"] = array.stride
+        # An embedded DATA span carries no stride on the wire; only the schema
+        # knows it, so it is not shown here.
         info["data"] = _hex(bytes(array.data))
     return info
 
@@ -180,7 +176,6 @@ def _details_from_block(
             # A zero stride divides by zero; validation reports it separately.
             elem_count = None
         return {
-            "align": body.align,
             "stride": body.stride,
             "elem_count": elem_count,
             "data": _hex(bytes(body.data)),

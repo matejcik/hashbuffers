@@ -99,10 +99,10 @@ def test_main_max_depth(
 ) -> None:
     # A 3-level nested TABLE; --max-depth 1 stops descent after one level.
     # Embedded TABLE elements are headerless arrays: a 2-byte vtable entry whose
-    # value is the heap start (2), followed by 2 bytes of padding to 4-alignment.
+    # value is the heap start (2), followed directly by the element.
     inner = b""  # empty TABLE array
-    level1 = bytes.fromhex("02200000") + inner
-    level2 = bytes.fromhex("08200000") + bytes.fromhex("02200000") + level1
+    level1 = bytes.fromhex("0220") + inner
+    level2 = bytes.fromhex("04200000") + bytes.fromhex("0220") + level1
     monkeypatch.setattr(sys, "argv", ["hashbuffers", "--max-depth", "1", level2.hex()])
     main()
     out = capsys.readouterr().out

@@ -17,19 +17,18 @@ def test_outlinked_data_stride_must_match_schema():
     """An outlinked DATA array MUST have the stride the schema prescribes.
 
     wire-format-schema.md, struct validation step 4: the member's array MUST be
-    DATA of the appropriate alignment, stride, and element count. Unlike an
+    DATA of the appropriate stride and element count. Unlike an
     embedded span, an outlinked DATA block carries its stride in the block
     header, so the reader can and MUST check it.
     """
     wrong = ec.Data(
-        align=4,
         stride=8,
         data=memoryview(b"\x01\x00\x00\x00\x02\x00\x00\x00"),
     )
     outlink = ec.OutlinkedBlock.outlink(wrong)
     links = ec.Links(
         descent_depth=ec.DESCENT_DEPTH_MAX,
-        leaf_type=ec.EntryType.DATA4,
+        leaf_type=ec.EntryType.DATA,
         links=[outlink.link],
     )
     table = ec.Table(depth=0, slots=[ec.Slot.new(links)])
@@ -43,14 +42,13 @@ def test_outlinked_data_stride_must_match_schema():
 def test_outlinked_data_stride_matching_schema_is_accepted():
     """The positive case for the check above: stride 4 for `Array(U32)`."""
     right = ec.Data(
-        align=4,
         stride=4,
         data=memoryview(b"\x01\x00\x00\x00\x02\x00\x00\x00"),
     )
     outlink = ec.OutlinkedBlock.outlink(right)
     links = ec.Links(
         descent_depth=ec.DESCENT_DEPTH_MAX,
-        leaf_type=ec.EntryType.DATA4,
+        leaf_type=ec.EntryType.DATA,
         links=[outlink.link],
     )
     table = ec.Table(depth=0, slots=[ec.Slot.new(links)])
@@ -63,7 +61,7 @@ def _multi_block_data_tree(stride: int) -> ec.BlockTree:
     """A two-block DATA link tree whose DATA blocks declare `stride`."""
     per_block = ec.SIZE_MAX // stride
     leaves = [
-        ec.Data(align=4, stride=stride, data=memoryview(b"\x00" * (n * stride)))
+        ec.Data(stride=stride, data=memoryview(b"\x00" * (n * stride)))
         for n in (per_block, 1)
     ]
     return linktree_reduce(leaves)
@@ -99,11 +97,11 @@ def test_outlinked_non_outlinkable_member_is_rejected():
     than 36 bytes. A `u8` cannot be, so a one-link `LINKS` entry standing in
     for it MUST be rejected by the reader.
     """
-    data = ec.Data(align=1, stride=1, data=memoryview(b"\x2a"))
+    data = ec.Data(stride=1, data=memoryview(b"\x2a"))
     outlink = ec.OutlinkedBlock.outlink(data)
     links = ec.Links(
         descent_depth=ec.DESCENT_DEPTH_MAX,
-        leaf_type=ec.EntryType.DATA1,
+        leaf_type=ec.EntryType.DATA,
         links=[outlink.link],
     )
     table = ec.Table(depth=0, slots=[ec.Slot.new(links)])

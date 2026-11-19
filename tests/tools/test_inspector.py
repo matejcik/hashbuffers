@@ -16,12 +16,8 @@ from hashbuffers.inspector import (
 VECTORS_DIR = Path(__file__).parent.parent.parent / "vectors_json"
 
 
-def _data(payload: bytes, align: int, stride: int | None = None) -> ec.Data:
-    return ec.Data(
-        align=align,
-        stride=align if stride is None else stride,
-        data=memoryview(payload),
-    )
+def _data(payload: bytes, stride: int = 1) -> ec.Data:
+    return ec.Data(stride=stride, data=memoryview(payload))
 
 
 def _table(
@@ -39,7 +35,7 @@ def _table(
 def _links(
     *links: ec.Link,
     depth: int = 0,
-    leaf_type: ec.EntryType | None = ec.EntryType.DATA1,
+    leaf_type: ec.EntryType | None = ec.EntryType.DATA,
 ) -> ec.Links:
     return ec.Links(descent_depth=depth, links=list(links), leaf_type=leaf_type)
 
@@ -89,8 +85,8 @@ def test_inspection_result_to_text() -> None:
 
 
 def test_inspection_result_to_text_indent() -> None:
-    result = InspectionResult(block_type="DATA1", size=1)
-    assert result.to_text(indent=2).startswith("    DATA1 block")
+    result = InspectionResult(block_type="DATA", size=1)
+    assert result.to_text(indent=2).startswith("    DATA block")
 
 
 def test_inspection_result_unknown_block_type() -> None:
@@ -106,14 +102,15 @@ def test_format_details_unknown_key() -> None:
 
 
 def test_inspect_data_block() -> None:
-    block = ec.DataBlock.from_array(_data(b"\x01\x00\x00\x00\x02\x00\x00\x00", 4))
+    block = ec.DataBlock.from_array(
+        _data(b"\x01\x00\x00\x00\x02\x00\x00\x00", stride=4)
+    )
     result = inspect_block(block.encode())
 
-    assert result.block_type == "DATA4"
+    assert result.block_type == "DATA"
     assert result.size == 8
     assert result.error is None
     assert result.details == {
-        "align": 4,
         "stride": 4,
         "elem_count": 2,
         "data": "0100000002000000",
@@ -121,7 +118,7 @@ def test_inspect_data_block() -> None:
 
 
 def test_inspect_data_block_truncates_long_data() -> None:
-    block = ec.DataBlock.from_array(_data(b"x" * 100, 1))
+    block = ec.DataBlock.from_array(_data(b"x" * 100))
     result = inspect_block(block.encode())
 
     assert result.details is not None
@@ -131,7 +128,7 @@ def test_inspect_data_block_truncates_long_data() -> None:
 def test_inspect_data_block_with_zero_stride() -> None:
     """A zero stride is invalid but must not crash the inspector."""
     content = b"\x00\x00"
-    header = ec.Entry(ec.EntryType.DATA1, len(content)).encode() + (0).to_bytes(
+    header = ec.Entry(ec.EntryType.DATA, len(content)).encode() + (0).to_bytes(
         2, "little"
     )
     result = inspect_block(header + content)
@@ -139,18 +136,18 @@ def test_inspect_data_block_with_zero_stride() -> None:
     assert result.details is not None
     assert result.details["stride"] == 0
     assert result.details["elem_count"] is None
-    assert result.error == "Stride 0 is out of bounds (0-8188)"
+    assert result.error == "Stride 0 is out of bounds (1-8188)"
 
 
 def test_inspect_data_block_with_reserved_metadata_bits() -> None:
     """Reserved metadata bits are reported, with the raw payload preserved."""
     content = b"\x00\x00\x00\x00"
-    header = ec.Entry(ec.EntryType.DATA1, len(content)).encode() + (1 << 13).to_bytes(
+    header = ec.Entry(ec.EntryType.DATA, len(content)).encode() + (1 << 13).to_bytes(
         2, "little"
     )
     result = inspect_block(header + content)
 
-    assert result.block_type == "DATA1"
+    assert result.block_type == "DATA"
     assert result.error == "DATA reserved metadata bits set"
     assert result.details == {"aux": 1 << 13, "raw": content.hex()}
 
@@ -161,7 +158,7 @@ def test_inspect_data_block_with_reserved_metadata_bits() -> None:
 def test_inspect_table_block() -> None:
     inner = ec.Table.empty()
     links = _links(ec.Link(b"\x01" * 32, 7), leaf_type=None)
-    table = _table(_data(b"c", 1), inner, links, depth=1)
+    table = _table(_data(b"c"), inner, links, depth=1)
     result = inspect_block(_encode(table))
 
     assert result.block_type == "TABLE"
@@ -172,9 +169,9 @@ def test_inspect_table_block() -> None:
     assert details["depth"] == ec.NESTING_DEPTH_MAX
 
     first, second, third = details["slots"]
-    assert first["type"] == "DATA1"
-    assert first["align"] == 1
-    assert first["stride"] == 1
+    assert first["type"] == "DATA"
+    # embedded DATA carries no stride on the wire, so none is reported
+    assert "stride" not in first
     assert first["data"] == "63"
     assert second["nested"]["type"] == "TABLE"
     assert second["nested"]["slots"] == []
@@ -184,13 +181,13 @@ def test_inspect_table_block() -> None:
 
 
 def test_inspect_table_block_with_null_slot() -> None:
-    result = inspect_block(_encode(_table(None, _data(b"x", 1))))
+    result = inspect_block(_encode(_table(None, _data(b"x"))))
     assert result.details is not None
     assert result.to_text().count("NULL") == 1
 
 
 def test_inspect_table_block_struct_id() -> None:
-    table = _table(_data(b"x", 1), struct_id=0x1234)
+    table = _table(_data(b"x"), struct_id=0x1234)
     result = inspect_block(_encode(table))
     assert result.details is not None
     assert result.details["struct_id"] == 0x1234
@@ -237,7 +234,7 @@ def test_inspect_links_block() -> None:
         ec.Link(b"\x01" * 32, 3),
         ec.Link(b"\x02" * 32, 5),
         depth=1,
-        leaf_type=ec.EntryType.DATA1,
+        leaf_type=ec.EntryType.DATA,
     )
     result = inspect_block(_encode(links))
 
@@ -245,7 +242,7 @@ def test_inspect_links_block() -> None:
     assert result.error is None
     assert result.details == {
         "descent_depth": 1,
-        "leaf_type": "DATA1",
+        "leaf_type": "DATA",
         "elem_count": 5,
         "links": [
             f"digest={'01' * 32} limit=3",
@@ -302,7 +299,7 @@ def test_inspect_not_a_block_type() -> None:
 
 def test_inspect_block_too_large() -> None:
     content = b"\x00" * 8189
-    header = ec.Entry(ec.EntryType.DATA1, len(content)).encode() + (0).to_bytes(
+    header = ec.Entry(ec.EntryType.DATA, len(content)).encode() + (0).to_bytes(
         2, "little"
     )
     result = inspect_block(header + content)
@@ -322,7 +319,7 @@ def test_inspect_trailing_data() -> None:
 
 
 def test_inspect_max_depth_limits_descent() -> None:
-    inner = _table(_data(b"x", 1), depth=0)
+    inner = _table(_data(b"x"), depth=0)
     middle = _table(inner, depth=1)
     outer = _table(middle, depth=2)
     result = inspect_block(_encode(outer), max_depth=1)
@@ -342,21 +339,20 @@ def test_inspect_deep_nest_is_bounded() -> None:
 
 
 def test_inspect_and_format_text() -> None:
-    block = _encode(_data(b"*", 1))
+    block = _encode(_data(b"*"))
     text = inspect_and_format(block, as_json=False)
 
-    assert "DATA1 block (content 1 bytes)" in text
+    assert "DATA block (content 1 bytes)" in text
     assert "data: 2a" in text
 
 
 def test_inspect_and_format_json() -> None:
-    block = _encode(_data(b"*", 1))
+    block = _encode(_data(b"*"))
     parsed = json.loads(inspect_and_format(block, as_json=True))
 
     assert parsed == {
-        "block_type": "DATA1",
+        "block_type": "DATA",
         "size": 1,
-        "align": 1,
         "stride": 1,
         "elem_count": 1,
         "data": "2a",
@@ -364,7 +360,7 @@ def test_inspect_and_format_json() -> None:
 
 
 def test_inspect_and_format_honours_max_depth() -> None:
-    inner = _table(_data(b"x", 1), depth=0)
+    inner = _table(_data(b"x"), depth=0)
     middle = _table(inner, depth=1)
     outer = _table(middle, depth=2)
     assert "max depth 1 reached" in inspect_and_format(_encode(outer), max_depth=1)

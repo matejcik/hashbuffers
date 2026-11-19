@@ -10,12 +10,12 @@ from hashbuffers.arrays import TreeArray, build_data_array
 
 def make_data_array(values: t.Iterable[int]) -> TreeArray[int, memoryview]:
     byte_values = [v.to_bytes(4, "little") for v in values]
-    tree = build_data_array(byte_values, 4)
+    tree = build_data_array(byte_values, stride=4)
     return TreeArray(
         tree.root,
         tree.outlinks.fetch,
         decode_element=lambda b: int.from_bytes(b, "little"),
-        leaf_type=ec.EntryType.DATA4,
+        leaf_type=ec.EntryType.DATA,
     )
 
 
@@ -92,6 +92,6 @@ class TestDataArrayTypeChecks:
         def no_decode(b: memoryview) -> int:
             assert False, "should not be called"
 
-        arr = TreeArray(links, store.fetch, ec.EntryType.DATA1, no_decode)
-        with pytest.raises(ValueError, match="DATA1 leaf"):
+        arr = TreeArray(links, store.fetch, ec.EntryType.DATA, no_decode)
+        with pytest.raises(ValueError, match="DATA leaf"):
             arr[0]

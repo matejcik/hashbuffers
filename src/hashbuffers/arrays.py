@@ -31,7 +31,7 @@ import typing_extensions as tx
 
 from . import codec as ec
 from .codec import SIZE_MAX, Block, Link
-from .util import align_up, chunk_even_sized, pack_flat_array
+from .util import chunk_even_sized
 
 T = t.TypeVar("T")
 ElemType = t.TypeVar("ElemType")
@@ -278,33 +278,38 @@ class TreeArray(ABC, t.Sequence[T], t.Generic[T, ElemType]):
 # ============================================================
 
 
-def build_data_array(elements: list[bytes], align: int) -> ec.BlockTree:
+def build_data_array(elements: list[bytes], stride: int | None = None) -> ec.BlockTree:
     """Build a DATA array, possibly spanning multiple blocks as a link tree.
 
-    All elements must be the same size. When encoding, their stride is the size
-    aligned-up to the alignment.
+    All elements must be the same size, which becomes the array's stride.
     """
     if not elements:
-        return ec.BlockTree(ec.Data.empty(align))
+        if stride is None:
+            raise ValueError("Stride is required for empty arrays")
+        return ec.BlockTree(ec.Data.empty(stride))
 
-    stride = align_up(len(elements[0]), align)
+    if stride is None:
+        stride = len(elements[0])
+
+    if not 0 < stride <= SIZE_MAX:
+        raise ValueError(f"Stride {stride} is out of bounds (0-{SIZE_MAX})")
+    if not all(len(e) == stride for e in elements):
+        raise ValueError(f"Elements must all be the same length")
+
     max_elems_per_block = SIZE_MAX // stride
-
     if max_elems_per_block == 0:
         raise ValueError(f"Stride {stride} too large for block")
 
     # Chunk into multiple blocks, using fair chunking for a balanced tree.
     data_chunks: list[ec.Data] = []
     for chunk in chunk_even_sized(elements, max_elems_per_block):
-        packed = pack_flat_array(chunk, stride)
-        data_chunks.append(ec.Data(align=align, stride=stride, data=memoryview(packed)))
+        packed = b"".join(chunk)
+        data_chunks.append(ec.Data(stride=stride, data=memoryview(packed)))
 
     return linktree_reduce(data_chunks)
 
 
-def build_data_array_from_buffer(
-    buffer: tx.Buffer, align: int, stride: int
-) -> ec.BlockTree:
+def build_data_array_from_buffer(buffer: tx.Buffer, stride: int) -> ec.BlockTree:
     """Build a DATA array from a buffer.
 
     The buffer is expected to be a flat array of elements, each of size
@@ -314,7 +319,7 @@ def build_data_array_from_buffer(
     """
     buffer = memoryview(buffer)
     if not buffer:
-        return ec.BlockTree(ec.Data(data=memoryview(b""), align=align, stride=stride))
+        return ec.BlockTree(ec.Data.empty(stride))
 
     max_elems_per_block = SIZE_MAX // stride
     if max_elems_per_block == 0:
@@ -326,11 +331,7 @@ def build_data_array_from_buffer(
     for chunk in chunk_even_sized(indices, max_elems_per_block):
         size = len(chunk)
         data_chunks.append(
-            ec.Data(
-                align=align,
-                stride=stride,
-                data=buffer[offset : offset + size * stride],
-            )
+            ec.Data(stride=stride, data=buffer[offset : offset + size * stride])
         )
         offset += size * stride
     return linktree_reduce(data_chunks)
@@ -349,7 +350,7 @@ def build_utf8_data_array(input_string: str) -> ec.BlockTree:
     data = input_string.encode("utf-8")
     total = len(data)
     if total <= SIZE_MAX:
-        return ec.BlockTree(ec.Data(data=memoryview(data), align=1, stride=1))
+        return ec.BlockTree(ec.Data(data=memoryview(data), stride=1))
 
     chunk_count = -(-total // UTF8_PAYLOAD_MAX)  # ceil
 
@@ -363,9 +364,7 @@ def build_utf8_data_array(input_string: str) -> ec.BlockTree:
         prev_cut = cut
 
     assert len(chunks) > 1
-    data_chunks = [
-        ec.Data(align=1, stride=1, data=memoryview(chunk)) for chunk in chunks
-    ]
+    data_chunks = [ec.Data(stride=1, data=memoryview(chunk)) for chunk in chunks]
     return linktree_reduce(data_chunks)
 
 

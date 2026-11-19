@@ -79,7 +79,7 @@ def test_adapter_preserves_lazy_struct_link():
 def test_outlinked_bytes_field_is_lazy():
     """A one-link bytes field is fetched when the field is read."""
     st = make_struct_type(StructField(0, "blob", BytestringType()))
-    data = ec.Data(data=memoryview(b"xyz"), align=1, stride=1)
+    data = ec.Data(data=memoryview(b"xyz"), stride=1)
     outlink = ec.OutlinkedBlock.outlink(data)
     links = ec.Links(descent_depth=0, links=[outlink.link])
     parent = ec.fit_struct([links])
@@ -96,7 +96,7 @@ def test_outlinked_bytes_field_is_lazy():
 def test_linked_struct_target_must_be_table():
     inner_st = make_struct_type(StructField(0, "x", U32))
     outer_st = make_struct_type(StructField(0, "inner", inner_st))
-    data = ec.Data(data=memoryview(b"nope"), align=1, stride=1)
+    data = ec.Data(data=memoryview(b"nope"), stride=1)
     outlink = ec.OutlinkedBlock.outlink(data)
     links = ec.Links(descent_depth=0, links=[outlink.link])
     parent = ec.fit_struct([links])
@@ -110,7 +110,7 @@ def test_linked_struct_target_must_be_table():
 def test_struct_field_rejects_data():
     inner_st = make_struct_type(StructField(0, "x", U32))
     outer_st = make_struct_type(StructField(0, "inner", inner_st))
-    data = ec.Data(data=memoryview(b"nope"), align=1, stride=1)
+    data = ec.Data(data=memoryview(b"nope"), stride=1)
     parent = ec.fit_struct([data])
     assert isinstance(parent.root, ec.Table)
     with pytest.raises(ValueError, match="Expected TABLE"):

@@ -72,9 +72,6 @@ class FixedAdapterFieldType(FixedFieldType[Outer], t.Generic[Outer, Inner]):
     def get_size(self) -> int:
         return self.inner.get_size()
 
-    def get_alignment(self) -> int:
-        return self.inner.get_alignment()
-
     def encode_bytes(self, value: Outer) -> bytes:
         return self.inner.encode_bytes(self.adapter.encode(value))
 

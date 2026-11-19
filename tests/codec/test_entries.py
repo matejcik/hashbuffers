@@ -17,7 +17,7 @@ def encode_header(entry_type: ec.EntryType, value: int, metadata: int = 0) -> by
 class TestEntry:
     def test_roundtrip(self):
         for entry in (
-            ec.Entry(ec.EntryType.DATA1, 1234),
+            ec.Entry(ec.EntryType.DATA, 1234),
             ec.Entry(ec.EntryType.TABLE, ec.SIZE_MAX),
             ec.Entry(ec.EntryType.NULL, 0),
         ):
@@ -25,26 +25,26 @@ class TestEntry:
 
     def test_encode_layout(self):
         """`type` is the top 3 bits, `value` the low 13 bits."""
-        encoded = ec.Entry(ec.EntryType.DATA4, 6).encode()
-        assert encoded == (0b110 << 13 | 6).to_bytes(2, "little")
+        encoded = ec.Entry(ec.EntryType.DATA, 6).encode()
+        assert encoded == (0b011 << 13 | 6).to_bytes(2, "little")
 
     def test_read_consumes_two_bytes(self):
-        reader = ec.Reader(b"\x06\x80rest")
-        assert ec.Entry.read(reader) == ec.Entry(ec.EntryType.DATA1, 6)
+        reader = ec.Reader(b"\x06\x60rest")
+        assert ec.Entry.read(reader) == ec.Entry(ec.EntryType.DATA, 6)
         assert reader.tell() == 2
 
     def test_from_int(self):
         assert ec.Entry.from_int(0x2002) == ec.Entry(ec.EntryType.TABLE, 2)
 
     def test_with_value_preserves_type(self):
-        entry = ec.Entry(ec.EntryType.DATA2, 1).with_value(7)
-        assert entry == ec.Entry(ec.EntryType.DATA2, 7)
+        entry = ec.Entry(ec.EntryType.DATA, 1).with_value(7)
+        assert entry == ec.Entry(ec.EntryType.DATA, 7)
 
     def test_value_out_of_bounds(self):
         with pytest.raises(ValueError, match="out of bounds"):
-            ec.Entry(ec.EntryType.DATA1, ec.VALUE_MAX + 1)
+            ec.Entry(ec.EntryType.DATA, ec.VALUE_MAX + 1)
         with pytest.raises(ValueError, match="out of bounds"):
-            ec.Entry(ec.EntryType.DATA1, -1)
+            ec.Entry(ec.EntryType.DATA, -1)
 
 
 class TestBlockHeader:
@@ -111,9 +111,7 @@ class TestReader:
 
 class TestBlockDecode:
     def test_roundtrip_data(self):
-        block = ec.Block.from_array(
-            ec.Data(align=1, stride=1, data=memoryview(b"payload"))
-        )
+        block = ec.Block.from_array(ec.Data(stride=1, data=memoryview(b"payload")))
         decoded = ec.Block.decode(block.encode())
         assert isinstance(decoded, ec.DataBlock)
         assert bytes(decoded.body.data) == b"payload"
@@ -128,7 +126,7 @@ class TestBlockDecode:
         block = ec.Block.from_array(
             ec.Links(
                 descent_depth=0,
-                leaf_type=ec.EntryType.DATA1,
+                leaf_type=ec.EntryType.DATA,
                 links=[ec.Link(b"a" * 32, 1), ec.Link(b"b" * 32, 2)],
             )
         )
@@ -158,27 +156,28 @@ class TestBlockSize:
 
     def test_declared_content_longer_than_received(self):
         with pytest.raises(EOFError, match="Expected to read to offset"):
-            ec.Block.decode(encode_header(ec.EntryType.DATA1, 5) + b"ab")
+            ec.Block.decode(encode_header(ec.EntryType.DATA, 5) + b"ab")
 
     def test_declared_content_shorter_than_received(self):
         with pytest.raises(IOError, match="Unparsed trailing data"):
-            ec.Block.decode(encode_header(ec.EntryType.DATA1, 1) + b"ab")
+            ec.Block.decode(encode_header(ec.EntryType.DATA, 1) + b"ab")
 
     def test_declared_content_above_size_max_rejected(self):
         """`entry.value` is 13 bits, but values above SIZE_MAX are invalid."""
         with pytest.raises(ValueError, match="exceeds SIZE_MAX"):
-            ec.Block.decode(encode_header(ec.EntryType.DATA1, ec.SIZE_MAX + 1))
+            ec.Block.decode(encode_header(ec.EntryType.DATA, ec.SIZE_MAX + 1))
 
     def test_declared_content_above_size_max_with_full_body(self):
         """With a body that long, the block-size check fires first."""
-        data = encode_header(ec.EntryType.DATA1, ec.VALUE_MAX) + b"\x00" * ec.VALUE_MAX
+        data = encode_header(ec.EntryType.DATA, ec.VALUE_MAX) + b"\x00" * ec.VALUE_MAX
         with pytest.raises(ValueError, match="out of bounds"):
             ec.Block.decode(data)
 
 
 class TestBlockTypeValidation:
-    @pytest.mark.parametrize("type_bits", [0b000, 0b011, 0b111])
+    @pytest.mark.parametrize("type_bits", [0b000, 0b100, 0b101, 0b110, 0b111])
     def test_reserved_block_types_rejected(self, type_bits):
+        """NULL is not a block type, and every high-bit-set type is reserved."""
         header = (type_bits << 13).to_bytes(2, "little") + (0).to_bytes(2, "little")
         with pytest.raises(ValueError, match="Invalid block type"):
             ec.Block.decode(header)

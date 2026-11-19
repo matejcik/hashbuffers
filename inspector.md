@@ -46,20 +46,21 @@ TABLE block (content 8 bytes)
       TABLE:
         depth: 15
         slots (1):
-          [0] DATA1 value=2 length=1 align=1 stride=1 data=63
-    [1] DATA1 value=7 length=1 align=1 stride=1 data=07
+          [0] DATA value=2 length=1 data=63
+    [1] DATA value=7 length=1 data=07
 ```
 
-A TABLE's slots are shown with their entry type, stored `value`, body length, and
-decoded metadata. Nested TABLEs and LINKS arrays are shown recursively below the
-slot.
+A TABLE's slots are shown with their entry type, stored `value` (the span's start
+offset), and body length. An embedded DATA span carries no stride on the wire, so
+none is shown; only the schema knows it. Nested TABLEs and LINKS arrays are shown
+recursively below the slot.
 
 LINKS arrays show their leaf type, descent depth, element count, and links:
 
 ```
 LINKS block (content 72 bytes)
   descent_depth: 4
-  leaf_type: DATA1
+  leaf_type: DATA
   elem_count: 8192
   links (2):
     [0] digest=c682...b6c6 limit=4096
@@ -70,7 +71,6 @@ DATA blocks show the metadata from the block header:
 
 ```
 DATA block (content 8 bytes)
-  align: 4
   stride: 4
   elem_count: 2
   data: 0100000002000000
@@ -94,22 +94,18 @@ DATA block (content 8 bytes)
         "depth": 15,
         "slots": [
           {
-            "type": "DATA1",
+            "type": "DATA",
             "value": 2,
             "length": 1,
-            "align": 1,
-            "stride": 1,
             "data": "63"
           }
         ]
       }
     },
     {
-      "type": "DATA1",
+      "type": "DATA",
       "value": 7,
       "length": 1,
-      "align": 1,
-      "stride": 1,
       "data": "07"
     }
   ]
@@ -125,7 +121,7 @@ The inspector displays TABLE slots according to their entry type:
 | Type | Display |
 |------|---------|
 | `NULL` | `NULL` |
-| `DATA1` / `DATA2` / `DATA4` | `DATA4 value=N length=N align=N stride=N data=...` |
+| `DATA` | `DATA value=N length=N data=...` |
 | `TABLE` | `TABLE value=N length=N` (nested structure shown recursively below) |
 | `LINKS` | `LINKS value=N length=N` (nested links shown recursively below) |
 

@@ -17,9 +17,6 @@ class FixedPrimitiveInt(FixedFieldType[int]):
     def get_size(self) -> int:
         return self.size
 
-    def get_alignment(self) -> int:
-        return min(self.size, 4)
-
     def encode_bytes(self, value: int) -> bytes:
         return value.to_bytes(self.size, "little", signed=self.signed)
 
@@ -56,13 +53,13 @@ class PrimitiveInt(FieldType[int]):
                 f"Value {value} is too large to fit in a {self.fixed_field.size} byte field"
             )
         value_bytes = value.to_bytes(encoded_size, "little", signed=self.signed)
-        return ec.BlockTree(ec.Data(data=memoryview(value_bytes), align=1, stride=1))
+        return ec.BlockTree(ec.Data(data=memoryview(value_bytes), stride=1))
 
     def decode(self, entry: ec.Array, fetch: FetchFn) -> int:
         if not isinstance(entry, ec.Data):
             raise ValueError(f"Expected Data, got {type(entry)}")
-        if entry.align != 1 or entry.stride != 1:
-            raise ValueError(f"Expected Data with align=1 and stride=1, got {entry}")
+        if entry.stride != 1:
+            raise ValueError(f"Expected Data with stride=1, got {entry}")
         if len(entry.data) > self.fixed_field.size:
             raise ValueError(
                 f"Compact encoding of {len(entry.data)} bytes is longer than "
@@ -80,9 +77,6 @@ class FixedPrimitiveFloat(FixedFieldType[float]):
 
     def get_size(self) -> int:
         return self.size
-
-    def get_alignment(self) -> int:
-        return 4
 
     @property
     def format(self) -> str:
@@ -115,9 +109,7 @@ class PrimitiveFloat(FieldType[float]):
 
     def encode(self, value: float) -> ec.BlockTree:
         value_bytes = self.fixed_field.encode_bytes(value)
-        return ec.BlockTree(
-            ec.Data(data=memoryview(value_bytes), align=4, stride=self.size)
-        )
+        return ec.BlockTree(ec.Data(data=memoryview(value_bytes), stride=self.size))
 
     def configure(self, entry: ec.Array) -> None:
         if not isinstance(entry, ec.Data):
@@ -127,10 +119,10 @@ class PrimitiveFloat(FieldType[float]):
     def decode(self, entry: ec.Array, fetch: FetchFn) -> float:
         if not isinstance(entry, ec.Data):
             raise ValueError(f"Expected Data, got {type(entry)}")
-        if entry.align != 4 or entry.stride != self.size or len(entry) != 1:
+        if entry.stride != self.size or len(entry) != 1:
             raise ValueError(
-                f"Expected DATA4 of one element of {self.size} bytes, "
-                f"got align={entry.align}, stride={entry.stride}, and {entry.byte_size()} bytes"
+                f"Expected DATA of one element of {self.size} bytes, "
+                f"got stride={entry.stride} and {entry.byte_size()} bytes"
             )
         return self.fixed_field.decode_bytes(entry.data)
 

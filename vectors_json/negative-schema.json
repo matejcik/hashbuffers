@@ -23,9 +23,9 @@
         }
       }
     },
-    "root_digest": "0adaf92308715e31338e00dd0a00b4967666e6bc13ce8458ed6d66c857cbb6d3",
+    "root_digest": "c0d876ab4b1a65f438c0e3aaa52f2781d2da2e56a52fb49a6417bc80b5096b37",
     "store": {
-      "0adaf92308715e31338e00dd0a00b4967666e6bc13ce8458ed6d66c857cbb6d3": "0820ffff040004c02a000000"
+      "c0d876ab4b1a65f438c0e3aaa52f2781d2da2e56a52fb49a6417bc80b5096b37": "0820ffff040004602a000000"
     },
     "error": "Required field 'name' is missing"
   },
@@ -78,15 +78,15 @@
         }
       }
     },
-    "root_digest": "0668149e67dd06b3f6c0078b597d88787afe8cbb41efd36ec58cb842bd96e368",
+    "root_digest": "04df4fc38ef2421ab3643ea2b759d1f35012eb20880f38ef7eaea3949a25a5bf",
     "store": {
-      "0668149e67dd06b3f6c0078b597d88787afe8cbb41efd36ec58cb842bd96e368": "0420ffff02800102"
+      "04df4fc38ef2421ab3643ea2b759d1f35012eb20880f38ef7eaea3949a25a5bf": "0420ffff02600102"
     },
     "error": "longer"
   },
   {
-    "name": "wrong_data_alignment",
-    "description": "A u32 list encoded as DATA1 instead of DATA4. The codec accepts the span; the schema reader must reject the array type.",
+    "name": "embedded_data_not_multiple_of_stride",
+    "description": "A u32 list embedded as a 7-byte DATA span. An embedded span carries no stride, so the codec accepts it; the schema reader knows the stride is 4 and must reject the partial element.",
     "level": "schema",
     "schema": {
       "version": 1,
@@ -103,15 +103,15 @@
         }
       }
     },
-    "root_digest": "17a2c251a250fd459d773858ee94a8c3d7271f47d1f0e508f7fd994d90fee127",
+    "root_digest": "ea40eb18daecb34946c33cc2023914074dfb76ea7a5cda655902af48a6146cf8",
     "store": {
-      "17a2c251a250fd459d773858ee94a8c3d7271f47d1f0e508f7fd994d90fee127": "0a20ffff02800000000000000000"
+      "ea40eb18daecb34946c33cc2023914074dfb76ea7a5cda655902af48a6146cf8": "0920ffff026000000000000000"
     },
-    "error": "Array type mismatch"
+    "error": "not a multiple of stride"
   },
   {
     "name": "wrong_data_stride",
-    "description": "A u32 list is stored in a DATA4 block with stride 8. The block is codec-valid, but the schema expects stride 4.",
+    "description": "A u32 list is stored in a DATA block with stride 8. The block is codec-valid, but the schema expects stride 4.",
     "level": "schema",
     "schema": {
       "version": 1,
@@ -128,10 +128,10 @@
         }
       }
     },
-    "root_digest": "749e95ea306fb8aa32f4377c799ad02d89f5570762ac6f2edd2641879c3d0922",
+    "root_digest": "4f08feb96a4cd68c007513c1ba9405a15d6259ced4b5d1c0806991099719d308",
     "store": {
-      "9df779394795030ce5ac27aba5e6df2cc4b1e630f338f006a9b07047e4cfb9af": "08c008000000000000000000",
-      "749e95ea306fb8aa32f4377c799ad02d89f5570762ac6f2edd2641879c3d0922": "2820ffff024000009df779394795030ce5ac27aba5e6df2cc4b1e630f338f006a9b07047e4cfb9af01000000"
+      "bca698b56be44ddbdc2e1935ba469271d585f6258907bd01548cad09626daa17": "086008000000000000000000",
+      "4f08feb96a4cd68c007513c1ba9405a15d6259ced4b5d1c0806991099719d308": "2620ffff0240bca698b56be44ddbdc2e1935ba469271d585f6258907bd01548cad09626daa1701000000"
     },
     "error": "Expected stride 4, got 8"
   },
@@ -154,10 +154,10 @@
         }
       }
     },
-    "root_digest": "928637e71e650a968c6afdf28710aba48fa2638e8fc538145aca27a79987b7de",
+    "root_digest": "77461796604a6275487f1ba97281b7b4f19eb75b22f214cc435d771a0f18d9ec",
     "store": {
-      "f8e230c60b90ee141cc88b61f66eb16aa5797acba713993c4f39aa86dcafa73c": "018001002a",
-      "928637e71e650a968c6afdf28710aba48fa2638e8fc538145aca27a79987b7de": "2820ffff02400000f8e230c60b90ee141cc88b61f66eb16aa5797acba713993c4f39aa86dcafa73c01000000"
+      "4be0f6d224551e01ee2631a41611668f824185260958705e3abecb42f7f310b5": "016001002a",
+      "77461796604a6275487f1ba97281b7b4f19eb75b22f214cc435d771a0f18d9ec": "2620ffff02404be0f6d224551e01ee2631a41611668f824185260958705e3abecb42f7f310b501000000"
     },
     "error": "not outlinkable"
   },
@@ -181,15 +181,15 @@
         }
       }
     },
-    "root_digest": "b5ab85e21b4c97cb3d66aaf61f57af91a62caaf01bfef1bba076754fd082ffe7",
+    "root_digest": "6134e5ea6d5734b3fe8c22806bbc912fd7322d8c09256e1d0676b9c0aa2fc0f7",
     "store": {
-      "b5ab85e21b4c97cb3d66aaf61f57af91a62caaf01bfef1bba076754fd082ffe7": "03209900028001"
+      "6134e5ea6d5734b3fe8c22806bbc912fd7322d8c09256e1d0676b9c0aa2fc0f7": "03209900026001"
     },
     "error": "Struct ID mismatch"
   },
   {
     "name": "outlink_count_mismatch",
-    "description": "A one-link outlink says 1 element, but the target DATA1 block contains 2. The link's stated element count must match the fetched block.",
+    "description": "A one-link outlink says 1 element, but the target DATA block contains 2. The link's stated element count must match the fetched block.",
     "level": "schema",
     "schema": {
       "version": 1,
@@ -206,10 +206,10 @@
         }
       }
     },
-    "root_digest": "730907ee77d01307f8f8078c49c7c5b54ba5267ab32234681884b1ceb9e2fc5d",
+    "root_digest": "3fc64ea8cf84c16b6551c2419518296333b09c579afb5590d2c461bf94e52d38",
     "store": {
-      "39eb2ef08326cf38541d553e223d7b9273d0e9e55079cb2850299a34f2ad35af": "028001000102",
-      "730907ee77d01307f8f8078c49c7c5b54ba5267ab32234681884b1ceb9e2fc5d": "2820ffff0240000039eb2ef08326cf38541d553e223d7b9273d0e9e55079cb2850299a34f2ad35af01000000"
+      "a069a1f40b5ae220217cd0dbe1793cc5fdadbb6d1ebfaa4c4ab6e747b7191222": "026001000102",
+      "3fc64ea8cf84c16b6551c2419518296333b09c579afb5590d2c461bf94e52d38": "2620ffff0240a069a1f40b5ae220217cd0dbe1793cc5fdadbb6d1ebfaa4c4ab6e747b719122201000000"
     },
     "error": "Expected 1 entries, got 2"
   },
@@ -242,9 +242,9 @@
         }
       }
     },
-    "root_digest": "1ae63ec5c1b0764d0c4fb8091c3830e091342bf149411ad8ec57d58e1e2be716",
+    "root_digest": "2e3f76678badf333fb62d2a8f69925d7ba32bfcbf5f7316fefef09992c989624",
     "store": {
-      "1ae63ec5c1b0764d0c4fb8091c3830e091342bf149411ad8ec57d58e1e2be716": "0620ffff022000000200"
+      "2e3f76678badf333fb62d2a8f69925d7ba32bfcbf5f7316fefef09992c989624": "0420ffff02200200"
     },
     "error": "NULL field in TABLE-array"
   }

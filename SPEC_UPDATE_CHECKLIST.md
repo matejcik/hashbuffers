@@ -13,7 +13,7 @@ to propagate changes through the codebase.
 
 Changes to block encoding, headers, tagged values, links, or validation rules.
 
-- [ ] `Entry` / `EntryType` — 3-bit type + 13-bit value, reserved `0b011`/`0b111`
+- [ ] `Entry` / `EntryType` — 3-bit type + 13-bit value, reserved `0b100`–`0b111`
 - [ ] `BlockHeader` — entry plus type-specific 16-bit metadata
 - [ ] `Link` — digest size, limit field size (currently 36 bytes: 32 + 4)
 - [ ] `Slot` / `Array` — TABLE entry encoding and offsets

@@ -12,9 +12,9 @@ Adversarial cases a wrong reader will mishandle:
 * Table nesting is a countdown from 16 and is not on the wire. One vector is
   exactly 16 deep, one is 17 (off by one), and one fills the block (~2047
   nested tables) so a recursive reader overflows before it ever checks.
-* Entry offsets are the end of the previous span. Aligning the start up to
-  the type's alignment can push it past the span end, or reorder it against
-  the next entry, while the raw offsets stay non-decreasing.
+* Entry offsets are the start of each span, which is also the end of the
+  previous one. There is no padding, so a reader that still aligns starts up
+  reads the wrong bytes.
 * Equal offsets are an empty span, not two names for one child. Fan-out is
   repeated links to one digest.
 * Link limits are little-endian. A huge limit is legal inside one block and
@@ -38,7 +38,6 @@ from pathlib import Path
 from hashbuffers.codec import (
     BLOCK_MAX,
     DESCENT_DEPTH_MAX,
-    ENTRY_TYPE_ALIGN_TABLE,
     LINKS_DESCENT_DEPTH_MASK,
     LINKS_DESCENT_DEPTH_SHIFT,
     LINKS_LEAF_TYPE_SHIFT,
@@ -70,7 +69,6 @@ from hashbuffers.schema import (
     String,
 )
 from hashbuffers.schema_json import dump_schema
-from hashbuffers.util import align_up
 
 OUTPUT_DIR = Path(__file__).parent
 
@@ -80,16 +78,11 @@ LINK_SIZE = Link.SIZE
 NULL = int(EntryType.NULL)
 TABLE = int(EntryType.TABLE)
 LINKS = int(EntryType.LINKS)
-RESERVED_A = 0b011
-DATA1 = int(EntryType.DATA1)
-DATA2 = int(EntryType.DATA2)
-DATA4 = int(EntryType.DATA4)
-RESERVED_B = int(EntryType.RESERVED)
+DATA = int(EntryType.DATA)
+# every type with the high bit set is reserved
+RESERVED_TYPES = (0b100, 0b101, 0b110, 0b111)
 
-ALIGN = {int(entry_type): align for entry_type, align in ENTRY_TYPE_ALIGN_TABLE.items()}
-ALIGN[RESERVED_A] = 1
-DATA_TYPES = (DATA1, DATA2, DATA4)
-LEAF_TYPES = (TABLE, DATA1, DATA2, DATA4)
+LEAF_TYPES = (TABLE, DATA)
 
 # error messages shared with the JSON "error" / "graph_error" fields
 ERR_TRUNCATED_HEADER = "truncated header"
@@ -105,7 +98,6 @@ ERR_HEAP_PAST = "heap_start past end"
 ERR_RESERVED_ENTRY = "reserved entry type"
 ERR_OFFSET_PAST = "entry offset past end"
 ERR_OFFSETS_DECREASE = "entry offsets decrease"
-ERR_ALIGN = "aligned start past end"
 ERR_NULL_NONEMPTY = "non-empty NULL span"
 ERR_NESTING = "nesting depth exceeded"
 ERR_LINKS_LENGTH = "links length not multiple of 36"
@@ -119,7 +111,6 @@ ERR_DESCENT_STORED = "stored descent depth exceeded"
 ERR_DATA_RESERVED = "data reserved metadata"
 ERR_STRIDE_ZERO = "stride is zero"
 ERR_STRIDE_SIZE = "stride exceeds SIZE_MAX"
-ERR_STRIDE_ALIGN = "stride is not a multiple of alignment"
 ERR_DATA_LENGTH = "data length is not a multiple of stride"
 ERR_COUNT = "element count mismatch"
 ERR_DESCENT_EDGE = "descent depth not strictly decreasing"
@@ -175,8 +166,8 @@ def table_block(payload: bytes, struct_id: int = STRUCT_ID_UNSPECIFIED) -> bytes
     return block(TABLE, payload, struct_id)
 
 
-def data_block(payload: bytes, type_bits: int, stride: int) -> bytes:
-    return block(type_bits, payload, stride)
+def data_block(payload: bytes, stride: int) -> bytes:
+    return block(DATA, payload, stride)
 
 
 def links_block(
@@ -186,11 +177,8 @@ def links_block(
 
 
 def wrap_table(child: bytes) -> bytes:
-    """One TABLE entry. Child starts at offset 4 (2 bytes of alignment padding)."""
-    payload = bytearray(4 + len(child))
-    payload[0:2] = entry(TABLE, 2)
-    payload[4:] = child
-    return bytes(payload)
+    """One TABLE entry. The child starts right after it, at offset 2."""
+    return entry(TABLE, 2) + child
 
 
 def nest_tables(wrappers: int, core: bytes) -> bytes:
@@ -210,32 +198,24 @@ def max_nested_tables() -> bytes:
         payload = wrapped
 
 
-def data1_table(body: bytes) -> bytes:
-    payload = bytearray(2 + len(body))
-    payload[0:2] = entry(DATA1, 2)
-    payload[2:] = body
-    return bytes(payload)
+def data_table(body: bytes) -> bytes:
+    """A TABLE with one DATA entry holding ``body``."""
+    return entry(DATA, 2) + body
 
 
 def table_with_bodies(parts: list[tuple[int, bytes]]) -> bytes:
     """Build a TABLE payload. ``parts`` is (type, body) in entry order.
 
-    Each entry value is the end offset of the previous span (the cursor before
-    this body's alignment padding).
+    Each entry value is the start offset of its span. Spans are packed with no
+    padding.
     """
     cursor = len(parts) * 2
-    values: list[int] = []
-    heap = bytearray()
-    for type_bits, body in parts:
-        values.append(cursor)
-        start = align_up(cursor, ALIGN[type_bits])
-        heap.extend(b"\x00" * (start - cursor))
-        heap.extend(body)
-        cursor = start + len(body)
     payload = bytearray()
-    for (type_bits, _), value in zip(parts, values):
-        payload.extend(entry(type_bits, value))
-    payload.extend(heap)
+    for type_bits, body in parts:
+        payload.extend(entry(type_bits, cursor))
+        cursor += len(body)
+    for _, body in parts:
+        payload.extend(body)
     return bytes(payload)
 
 
@@ -303,7 +283,7 @@ def check_links_block(payload: bytes, metadata: int) -> str | None:
     return check_links_array(payload, is_block=True)
 
 
-def check_data_block(payload: bytes, type_bits: int, metadata: int) -> str | None:
+def check_data_block(payload: bytes, metadata: int) -> str | None:
     if metadata >> 13:
         return ERR_DATA_RESERVED
     stride = metadata & VALUE_MAX
@@ -311,8 +291,6 @@ def check_data_block(payload: bytes, type_bits: int, metadata: int) -> str | Non
         return ERR_STRIDE_ZERO
     if stride > SIZE_MAX:
         return ERR_STRIDE_SIZE
-    if stride % ALIGN[type_bits] != 0:
-        return ERR_STRIDE_ALIGN
     if len(payload) % stride != 0:
         return ERR_DATA_LENGTH
     return None
@@ -350,7 +328,7 @@ def _check_table_frame(
     entries: list[tuple[int, int]] = []
     for index in range(count):
         type_bits, value = read_entry(payload, index * 2)
-        if type_bits in (RESERVED_A, RESERVED_B):
+        if type_bits in RESERVED_TYPES:
             return ERR_RESERVED_ENTRY
         if value > byte_size:
             return ERR_OFFSET_PAST
@@ -358,11 +336,8 @@ def _check_table_frame(
     for index in range(1, count):
         if entries[index][1] < entries[index - 1][1]:
             return ERR_OFFSETS_DECREASE
-    for index, (type_bits, value) in enumerate(entries):
+    for index, (type_bits, start) in enumerate(entries):
         end = entries[index + 1][1] if index + 1 < count else byte_size
-        start = align_up(value, ALIGN[type_bits])
-        if start > byte_size or start > end:
-            return ERR_ALIGN
         if type_bits == NULL:
             if start != end:
                 return ERR_NULL_NONEMPTY
@@ -374,7 +349,7 @@ def _check_table_frame(
             error = check_links_array(payload[start:end], is_block=False)
             if error is not None:
                 return error
-        elif type_bits not in DATA_TYPES:
+        elif type_bits != DATA:
             return ERR_RESERVED_ENTRY
     return None
 
@@ -391,7 +366,7 @@ def spec_error(data: bytes) -> str | None:
         return ERR_BLOCK_TOO_LONG
     type_bits, size = read_entry(data, 0)
     metadata = int.from_bytes(data[2:4], "little")
-    if type_bits in (NULL, RESERVED_A, RESERVED_B):
+    if type_bits == NULL or type_bits in RESERVED_TYPES:
         return ERR_RESERVED_BLOCK_TYPE
     if size > SIZE_MAX:
         return ERR_CONTENT_SIZE
@@ -402,8 +377,8 @@ def spec_error(data: bytes) -> str | None:
         if 0xFF00 <= metadata <= 0xFFFE:
             return ERR_STRUCT_ID
         return check_table(payload, NESTING_DEPTH_MAX)
-    if type_bits in DATA_TYPES:
-        return check_data_block(payload, type_bits, metadata)
+    if type_bits == DATA:
+        return check_data_block(payload, metadata)
     if type_bits == LINKS:
         return check_links_block(payload, metadata)
     return ERR_RESERVED_BLOCK_TYPE
@@ -413,7 +388,7 @@ def element_count(block_bytes: bytes) -> int:
     type_bits, _size = read_entry(block_bytes, 0)
     metadata = int.from_bytes(block_bytes[2:4], "little")
     payload = block_bytes[4:]
-    if type_bits in DATA_TYPES:
+    if type_bits == DATA:
         stride = metadata & VALUE_MAX
         return len(payload) // stride
     if type_bits == TABLE:
@@ -436,9 +411,8 @@ def link_spans_in_table(payload: bytes) -> list[bytes]:
         _type_bits, heap_start = read_entry(current, 0)
         count = heap_start // 2
         entries = [read_entry(current, index * 2) for index in range(count)]
-        for index, (type_bits, value) in enumerate(entries):
+        for index, (type_bits, start) in enumerate(entries):
             end = entries[index + 1][1] if index + 1 < count else len(current)
-            start = align_up(value, ALIGN[type_bits])
             span = current[start:end]
             if type_bits == TABLE:
                 pending.append(span)
@@ -712,7 +686,7 @@ def gen_positive() -> list[dict[str, t.Any]]:
     vectors.append(
         positive(
             "compact_u8",
-            "u8 value 42 as a one-byte DATA1 span. Struct integers use the shortest "
+            "u8 value 42 as a one-byte DATA span. Struct integers use the shortest "
             "little-endian encoding that fits the value.",
             CompactU8,
             CompactU8(x=42),
@@ -735,8 +709,8 @@ def gen_positive() -> list[dict[str, t.Any]]:
     vectors.append(
         positive(
             "all_primitives",
-            "All ten primitive types. Integers are compact DATA1; f32 is four "
-            "DATA4 bytes; f64 is eight DATA4 bytes.",
+            "All ten primitive types. Integers are compact DATA spans; f32 is a "
+            "four-byte DATA span; f64 is an eight-byte DATA span.",
             AllPrims,
             AllPrims(
                 a=255,
@@ -806,7 +780,7 @@ def gen_positive() -> list[dict[str, t.Any]]:
     vectors.append(
         positive(
             "string_field",
-            "String field encoded as UTF-8 bytes in a DATA1 span.",
+            "String field encoded as UTF-8 bytes in a DATA span.",
             StringStruct,
             StringStruct(name="hello world"),
             {"name": "hello world"},
@@ -819,7 +793,7 @@ def gen_positive() -> list[dict[str, t.Any]]:
     vectors.append(
         positive(
             "bytes_field",
-            "Raw bytes field stored as a DATA1 span. Message bytes are hex.",
+            "Raw bytes field stored as a DATA span. Message bytes are hex.",
             BytesStruct,
             BytesStruct(data=b"\xde\xad\xbe\xef"),
             {"data": "deadbeef"},
@@ -917,7 +891,7 @@ def gen_positive() -> list[dict[str, t.Any]]:
     vectors.append(
         positive(
             "fixed_array",
-            "u32[3] as 12 embedded DATA4 bytes. Stride is a schema fact. An embedded "
+            "u32[3] as 12 embedded DATA bytes. Stride is a schema fact. An embedded "
             "DATA span has no header, so the stride is not on the wire.",
             FixedArr,
             FixedArr(vec=[10, 20, 30]),
@@ -931,7 +905,7 @@ def gen_positive() -> list[dict[str, t.Any]]:
     vectors.append(
         positive(
             "var_data_array",
-            "Variable-length u32[] as an embedded DATA4 span. Stride is a schema "
+            "Variable-length u32[] as an embedded DATA span. Stride is a schema "
             "fact for embedded DATA; only DATA blocks carry stride in the header.",
             VarDataArr,
             VarDataArr(ids=[100, 200, 300, 400, 500]),
@@ -945,7 +919,7 @@ def gen_positive() -> list[dict[str, t.Any]]:
     vectors.append(
         positive(
             "string_array",
-            "str[] as a nested TABLE of DATA1 spans.",
+            "str[] as a nested TABLE of DATA spans.",
             StringArr,
             StringArr(names=["alice", "bob", "charlie"]),
             {"names": ["alice", "bob", "charlie"]},
@@ -958,7 +932,7 @@ def gen_positive() -> list[dict[str, t.Any]]:
     vectors.append(
         positive(
             "bytes_array",
-            "bytes[] as a nested TABLE of DATA1 spans, including an empty element. "
+            "bytes[] as a nested TABLE of DATA spans, including an empty element. "
             "Empty arrays are embedded; a link cannot name a zero-length array.",
             BytesArr,
             BytesArr(blobs=[b"\x01\x02", b"\x03\x04\x05", b""]),
@@ -1082,7 +1056,7 @@ def gen_positive() -> list[dict[str, t.Any]]:
     vectors.append(
         positive(
             "compact_integers",
-            "Zero is an empty DATA1 span. 42 is one byte, 256 is two bytes, and "
+            "Zero is an empty DATA span. 42 is one byte, 256 is two bytes, and "
             "u16 65535 is two bytes. Width is only the maximum.",
             CompactInts,
             CompactInts(zero=0, one_byte=42, two_byte=256, full=65535),
@@ -1096,7 +1070,7 @@ def gen_positive() -> list[dict[str, t.Any]]:
 
     zero_then = positive(
         "equal_offsets_empty_span",
-        "u8 0 followed by u8 1. Zero is an empty DATA1 span, so both entries store "
+        "u8 0 followed by u8 1. Zero is an empty DATA span, so both entries store "
         "the same offset. The first span is empty and the second is one byte. A "
         "reader that hands both entries the bytes from that offset to the end of "
         "the table returns 1 for the zero field.",
@@ -1131,43 +1105,25 @@ def gen_positive() -> list[dict[str, t.Any]]:
     # ---- hand-built positives that the encoder will not reproduce ----
 
     leaf_byte = b"\x2a"
-    exact = table_block(nest_tables(NESTING_DEPTH_MAX, data1_table(leaf_byte)))
+    exact = table_block(nest_tables(NESTING_DEPTH_MAX, data_table(leaf_byte)))
     vectors.append(
         codec_positive(
             "nesting_depth_exact_max",
             "Sixteen nested TABLE arrays, the maximum. A TABLE block starts with "
             "nesting budget 16. Each nested TABLE decrements it. The innermost "
-            "table holds a DATA1 byte and sits at budget 0, so it must not itself "
+            "table holds a DATA byte and sits at budget 0, so it must not itself "
             "contain a TABLE. struct_id is 0xffff (not specified). The budget is "
             "not a header field: the reader starts at 16 and counts down.",
             [exact],
         )
     )
 
-    # Non-canonical padding. Readers may ignore padding bytes; only a canonical
-    # encoder is required to write zeros.
-    float_bits = struct.pack("<f", 1.0)
-    padded = bytearray(8)
-    padded[0:2] = entry(DATA4, 2)
-    padded[2:4] = b"\xa5\x5a"
-    padded[4:] = float_bits
-    vectors.append(
-        codec_positive(
-            "nonzero_alignment_padding",
-            "f32 1.0. The DATA4 span is aligned to 4, and the two padding bytes "
-            "are 0xa5 0x5a rather than zero. The span is still [4, 8). A reader "
-            "that requires zero padding rejects a valid block. Canonical encoders "
-            "do write zeros.",
-            [table_block(bytes(padded))],
-        )
-    )
-
-    # Schema knows one u8. The table has a second DATA1 member, which must be ignored.
-    extra = table_with_bodies([(DATA1, b"\x01"), (DATA1, b"\x02")])
+    # Schema knows one u8. The table has a second DATA member, which must be ignored.
+    extra = table_with_bodies([(DATA, b"\x01"), (DATA, b"\x02")])
     vectors.append(
         hand_positive(
             "extra_ignored_field",
-            "The schema lists one u8, and the table has two DATA1 entries. Readers "
+            "The schema lists one u8, and the table has two DATA entries. Readers "
             "must accept a table longer than the schema and ignore the extra member. "
             "The value is the first byte, 1.",
             struct_schema([(0, "x", "u8")]),
@@ -1200,13 +1156,13 @@ def gen_positive() -> list[dict[str, t.Any]]:
     )
 
     # Limit 256 is 00 01 00 00 little-endian. A big-endian read yields 65536.
-    endian_leaf = data_block(b"\x11" * 256, DATA1, stride=1)
+    endian_leaf = data_block(b"\x11" * 256, stride=1)
     endian_link = link_bytes(sha(endian_leaf), 256)
     endian_root = table_block(table_with_bodies([(LINKS, endian_link)]))
     vectors.append(
         codec_positive(
             "little_endian_link_limit",
-            "One link whose limit is 256, the byte length of the target DATA1 "
+            "One link whose limit is 256, the byte length of the target DATA "
             "block. On the wire the limit is 00 01 00 00. Read as big-endian it "
             "is 65536. A reader that then allocates 65536 elements, or rejects "
             "the count, is wrong: the encoding is valid and the count is 256.",
@@ -1217,7 +1173,7 @@ def gen_positive() -> list[dict[str, t.Any]]:
     # Longest legal link descent: embedded LINKS (budget 5) → blocks 4,3,2,1,0 → DATA.
     # Fan-out 2 at each block so every LINKS block has the required two links.
     # Leaf element count 1; each level's last limit doubles: 2,4,8,16,32.
-    descent_leaf = data_block(b"\x11", DATA1, stride=1)
+    descent_leaf = data_block(b"\x11", stride=1)
     descent_blocks = [descent_leaf]
     child = descent_leaf
     child_count = 1
@@ -1227,7 +1183,7 @@ def gen_positive() -> list[dict[str, t.Any]]:
         for _ in range(2):
             limit += child_count
             body.extend(link_bytes(sha(child), limit))
-        current = links_block(bytes(body), DATA1, depth)
+        current = links_block(bytes(body), DATA, depth)
         descent_blocks.append(current)
         child = current
         child_count = limit
@@ -1240,9 +1196,9 @@ def gen_positive() -> list[dict[str, t.Any]]:
             "links_descent_exact_max",
             "Longest legal link path. The LINKS array embedded in the root TABLE "
             "starts at descent budget 5 and points at a LINKS block of descent 4, "
-            "then 3, 2, 1, 0, then a DATA1 leaf. Each LINKS block has two links to "
+            "then 3, 2, 1, 0, then a DATA leaf. Each LINKS block has two links to "
             "the same child, so there are 32 leaves and one distinct block per level. "
-            "Each LINKS header stores leaf_type DATA1 in the top 3 bits and descent "
+            "Each LINKS header stores leaf_type DATA in the top 3 bits and descent "
             "in the next 3 (4, then 3, 2, 1, 0). The low 10 bits are 0.",
             descent_blocks,
         )
@@ -1272,7 +1228,7 @@ def gen_positive() -> list[dict[str, t.Any]]:
     vectors.append(
         positive(
             "enum_array",
-            "Variable-length array of a u8-backed enum, encoded as a DATA1 "
+            "Variable-length array of a u8-backed enum, encoded as a DATA "
             "array.",
             EnumArray,
             EnumArray(colors=[Color.RED, Color.BLUE]),
@@ -1286,7 +1242,7 @@ def gen_positive() -> list[dict[str, t.Any]]:
     vectors.append(
         positive(
             "fixed_array_required",
-            "Required fixed-count u32 list encoded as one DATA4 span of 12 "
+            "Required fixed-count u32 list encoded as one DATA span of 12 "
             "bytes.",
             FixedArrayRequired,
             FixedArrayRequired(vec=[10, 20, 30]),
@@ -1358,7 +1314,7 @@ def gen_positive() -> list[dict[str, t.Any]]:
             }
         },
     }
-    inline_block = table_block(data1_table(b"\x00" * 40))
+    inline_block = table_block(data_table(b"\x00" * 40))
     vectors.append(
         hand_positive(
             "inline_member",
@@ -1374,31 +1330,35 @@ def gen_positive() -> list[dict[str, t.Any]]:
 
     vectors.append(
         codec_positive(
-            "data2_block",
-            "A DATA2 block with stride 2 and two elements.",
-            [data_block(b"\x01\x00\x02\x00", DATA2, stride=2)],
+            "data_block_stride3",
+            "A DATA block with stride 3 and two elements. Any non-zero stride up "
+            "to SIZE_MAX is legal; elements are packed with no padding.",
+            [data_block(b"\x01\x02\x03\x04\x05\x06", stride=3)],
         )
     )
 
     vectors.append(
         codec_positive(
-            "data4_stride8_block",
-            "A DATA4 block with stride 8 and two elements. The element size is "
-            "not the alignment.",
-            [data_block(b"\x00" * 16, DATA4, stride=8)],
+            "table_packed_spans",
+            "A TABLE with DATA spans of 1, 2, and 4 bytes. The spans are packed "
+            "back to back at offsets 6, 7, and 9, and each entry stores its span's "
+            "start. A reader that aligns starts up reads the wrong bytes.",
+            [
+                table_block(
+                    table_with_bodies(
+                        [
+                            (DATA, b"\x01"),
+                            (DATA, b"\x02\x00"),
+                            (DATA, b"\x03\x00\x00\x00"),
+                        ]
+                    )
+                )
+            ],
         )
     )
 
-    vectors.append(
-        codec_positive(
-            "table_data2_and_data4",
-            "A TABLE with one DATA2 and one DATA4 entry.",
-            [table_block(table_with_bodies([(DATA2, b"\x01\x00"), (DATA4, b"\x02\x00\x00\x00")]))],
-        )
-    )
-
-    links_leaf_1 = table_block(data1_table(b"\x01"))
-    links_leaf_2 = table_block(table_with_bodies([(DATA1, b"\x02"), (DATA1, b"\x03")]))
+    links_leaf_1 = table_block(data_table(b"\x01"))
+    links_leaf_2 = table_block(table_with_bodies([(DATA, b"\x02"), (DATA, b"\x03")]))
     links_body = link_bytes(sha(links_leaf_1), 1) + link_bytes(sha(links_leaf_2), 3)
     vectors.append(
         codec_positive(
@@ -1408,21 +1368,8 @@ def gen_positive() -> list[dict[str, t.Any]]:
         )
     )
 
-    links_data2_1 = data_block(b"\x01\x00", DATA2, stride=2)
-    links_data2_2 = data_block(b"\x02\x00\x03\x00", DATA2, stride=2)
-    links_data2_body = link_bytes(sha(links_data2_1), 1) + link_bytes(
-        sha(links_data2_2), 3
-    )
-    vectors.append(
-        codec_positive(
-            "links_leaf_type_data2",
-            "A LINKS block whose leaves are DATA2 blocks.",
-            [links_data2_1, links_data2_2, links_block(links_data2_body, DATA2, 0)],
-        )
-    )
-
-    tree_leaf_3 = table_block(data1_table(b"\x04"))
-    tree_leaf_4 = table_block(table_with_bodies([(DATA1, b"\x05"), (DATA1, b"\x06")]))
+    tree_leaf_3 = table_block(data_table(b"\x04"))
+    tree_leaf_4 = table_block(table_with_bodies([(DATA, b"\x05"), (DATA, b"\x06")]))
     inner1_body = link_bytes(sha(links_leaf_1), 1) + link_bytes(sha(links_leaf_2), 3)
     inner1 = links_block(inner1_body, TABLE, 0)
     inner2_body = link_bytes(sha(tree_leaf_3), 1) + link_bytes(sha(tree_leaf_4), 3)
@@ -1450,11 +1397,11 @@ def gen_positive() -> list[dict[str, t.Any]]:
         codec_positive(
             "struct_id_root_block",
             "A root TABLE block with struct_id 0x1234.",
-            [table_block(data1_table(b"\x01"), struct_id=0x1234)],
+            [table_block(data_table(b"\x01"), struct_id=0x1234)],
         )
     )
 
-    nested_id_leaf = table_block(data1_table(b"\x01"), struct_id=0x1234)
+    nested_id_leaf = table_block(data_table(b"\x01"), struct_id=0x1234)
     nested_id_root = table_block(
         table_with_bodies([(LINKS, link_bytes(sha(nested_id_leaf), 1))])
     )
@@ -1469,16 +1416,16 @@ def gen_positive() -> list[dict[str, t.Any]]:
     vectors.append(
         codec_positive(
             "trailing_null_table",
-            "A TABLE with a DATA1 entry followed by an empty NULL entry.",
-            [table_block(table_with_bodies([(DATA1, b"\x01"), (NULL, b"")]))],
+            "A TABLE with a DATA entry followed by an empty NULL entry.",
+            [table_block(table_with_bodies([(DATA, b"\x01"), (NULL, b"")]))],
         )
     )
 
     vectors.append(
         codec_positive(
             "empty_data_block",
-            "A DATA1 block with a zero-length payload.",
-            [data_block(b"", DATA1, stride=1)],
+            "A DATA block with a zero-length payload.",
+            [data_block(b"", stride=1)],
         )
     )
 
@@ -1493,54 +1440,46 @@ def gen_positive() -> list[dict[str, t.Any]]:
     vectors.append(
         codec_positive(
             "data_size_max",
-            "A DATA1 block whose payload is exactly SIZE_MAX.",
-            [data_block(b"\x00" * SIZE_MAX, DATA1, stride=1)],
+            "A DATA block whose payload is exactly SIZE_MAX.",
+            [data_block(b"\x00" * SIZE_MAX, stride=1)],
         )
     )
 
     vectors.append(
         codec_positive(
             "table_size_max",
-            "A TABLE block whose payload is exactly SIZE_MAX: one DATA1 "
-            "entry of SIZE_MAX-2 bytes.",
-            [table_block(table_with_bodies([(DATA1, b"\x00" * (SIZE_MAX - 2))]))],
+            "A TABLE block whose payload is exactly SIZE_MAX: one DATA "
+            "entry of SIZE_MAX-2 bytes, the largest element that fits as the "
+            "only entry.",
+            [table_block(table_with_bodies([(DATA, b"\x00" * (SIZE_MAX - 2))]))],
         )
     )
 
-    vectors.append(
-        codec_positive(
-            "table_data4_fit_boundary",
-            "A TABLE with a 4-aligned DATA4 entry of SIZE_MAX-4 bytes, the "
-            "largest element that fits as the only entry.",
-            [table_block(table_with_bodies([(DATA4, b"\x00" * (SIZE_MAX - 4))]))],
-        )
-    )
-
-    boundary_leaf = data_block(b"\x00" * (SIZE_MAX - 1), DATA1, stride=1)
+    boundary_leaf = data_block(b"\x00" * (SIZE_MAX - 1), stride=1)
     boundary_root = table_block(
         table_with_bodies([(LINKS, link_bytes(sha(boundary_leaf), SIZE_MAX - 1))])
     )
     vectors.append(
         codec_positive(
             "fit_boundary_outlink",
-            "A TABLE with a one-link LINKS entry to a DATA1 block of "
+            "A TABLE with a one-link LINKS entry to a DATA block of "
             "SIZE_MAX-1 bytes.",
             [boundary_leaf, boundary_root],
         )
     )
 
-    two_1 = data_block(b"\x01", DATA1, stride=1)
-    two_2 = data_block(b"\x02", DATA1, stride=1)
+    two_1 = data_block(b"\x01", stride=1)
+    two_2 = data_block(b"\x02", stride=1)
     two_body = link_bytes(sha(two_1), 1) + link_bytes(sha(two_2), 2)
     vectors.append(
         codec_positive(
             "links_two_links",
             "A LINKS block with exactly two links.",
-            [two_1, two_2, links_block(two_body, DATA1, 0)],
+            [two_1, two_2, links_block(two_body, DATA, 0)],
         )
     )
 
-    many_leaves = [data_block(bytes([i % 256]), DATA1, stride=1) for i in range(227)]
+    many_leaves = [data_block(bytes([i % 256]), stride=1) for i in range(227)]
     many_body = b""
     limit = 0
     for leaf in many_leaves:
@@ -1550,12 +1489,12 @@ def gen_positive() -> list[dict[str, t.Any]]:
         codec_positive(
             "links_227",
             "A LINKS block with 227 links, the most that fit in SIZE_MAX.",
-            [*many_leaves, links_block(many_body, DATA1, 0)],
+            [*many_leaves, links_block(many_body, DATA, 0)],
         )
     )
 
     many_leaves_228 = [
-        data_block(bytes([i % 256]), DATA1, stride=1) for i in range(228)
+        data_block(bytes([i % 256]), stride=1) for i in range(228)
     ]
     first_inner_body = b""
     second_inner_body = b""
@@ -1563,8 +1502,8 @@ def gen_positive() -> list[dict[str, t.Any]]:
         first_inner_body += link_bytes(sha(leaf), i)
     for i, leaf in enumerate(many_leaves_228[114:], start=1):
         second_inner_body += link_bytes(sha(leaf), i)
-    first_inner = links_block(first_inner_body, DATA1, 0)
-    second_inner = links_block(second_inner_body, DATA1, 0)
+    first_inner = links_block(first_inner_body, DATA, 0)
+    second_inner = links_block(second_inner_body, DATA, 0)
     root_228_body = link_bytes(sha(first_inner), 114) + link_bytes(
         sha(second_inner), 228
     )
@@ -1576,7 +1515,7 @@ def gen_positive() -> list[dict[str, t.Any]]:
                 *many_leaves_228,
                 first_inner,
                 second_inner,
-                links_block(root_228_body, DATA1, 1),
+                links_block(root_228_body, DATA, 1),
             ],
         )
     )
@@ -1592,9 +1531,9 @@ def gen_positive() -> list[dict[str, t.Any]]:
     vectors.append(
         codec_positive(
             "data4_nan_payload",
-            "A DATA4 block of one f64 with a specific NaN payload. The codec "
+            "A DATA block of one f64 with a specific NaN payload. The codec "
             "does not interpret the bytes.",
-            [data_block(struct.pack("<d", float("nan")), DATA4, stride=8)],
+            [data_block(struct.pack("<d", float("nan")), stride=8)],
         )
     )
 
@@ -1624,20 +1563,16 @@ def gen_negative() -> list[dict[str, t.Any]]:
         block(NULL, b""),
         ERR_RESERVED_BLOCK_TYPE,
     )
-    add(
-        "reserved_block_type_011",
-        "Block type 0b011 is reserved. It sits between LINKS and DATA1 and must be "
-        "rejected, not parsed as either of those.",
-        block(RESERVED_A, b""),
-        ERR_RESERVED_BLOCK_TYPE,
-    )
-    add(
-        "reserved_block_type_111",
-        "Block type 0b111 is reserved. The header carries a one-byte payload, which "
-        "does not make an unknown type legal.",
-        raw_block(RESERVED_B, 1, 0, b"\x00"),
-        ERR_RESERVED_BLOCK_TYPE,
-    )
+    for type_bits in RESERVED_TYPES:
+        add(
+            f"reserved_block_type_{type_bits:03b}",
+            f"Block type 0b{type_bits:03b} is reserved, like every type with the "
+            "high bit set. The block is otherwise a well-formed one-byte DATA "
+            "block with stride 1, so a reader that only masks off the high bit, "
+            "or that still knows the older DATA1/DATA2/DATA4 tags, accepts it.",
+            raw_block(type_bits, 1, 1, b"\x00"),
+            ERR_RESERVED_BLOCK_TYPE,
+        )
     add(
         "content_size_8189",
         "Declared content size 8189, which still fits in 13 bits but is one past "
@@ -1692,27 +1627,27 @@ def gen_negative() -> list[dict[str, t.Any]]:
         "First entry value is 0. A non-empty table takes heap_start from that value, "
         "and heap_start must be non-zero: the entry table cannot end at the first "
         "byte. The empty table is a 0-byte payload, a different encoding.",
-        block(TABLE, entry(DATA1, 0) + b"\x00\x00"),
+        block(TABLE, entry(DATA, 0) + b"\x00\x00"),
         ERR_HEAP_ZERO,
     )
     add(
         "heap_start_odd",
         "heap_start is 3. Entry width is 2, so the entry table would end in the middle of an entry.",
-        block(TABLE, entry(DATA1, 3) + b"\x00\x00"),
+        block(TABLE, entry(DATA, 3) + b"\x00\x00"),
         ERR_HEAP_ODD,
     )
     add(
         "heap_start_past_end",
         "heap_start is 8 and the payload is 6 bytes: one entry-width past the end. "
         "The following read of the entry table is out of bounds.",
-        block(TABLE, entry(DATA1, 8) + b"\x00" * 4),
+        block(TABLE, entry(DATA, 8) + b"\x00" * 4),
         ERR_HEAP_PAST,
     )
     add(
         "entry_offset_past_end",
-        "Second entry value is 5 and the payload is 4 bytes. Raw offsets must be <= byte_size "
-        "before any alignment is applied.",
-        block(TABLE, entry(DATA1, 4) + entry(DATA1, 5)),
+        "Second entry value is 5 and the payload is 4 bytes. Offsets must be "
+        "<= byte_size.",
+        block(TABLE, entry(DATA, 4) + entry(DATA, 5)),
         ERR_OFFSET_PAST,
     )
     add(
@@ -1720,7 +1655,7 @@ def gen_negative() -> list[dict[str, t.Any]]:
         "Entry values go 4 then 3. The sequence must be non-decreasing. A reader that "
         "sorts offsets, or that computes span length as a wrapping subtraction, will "
         "invent a huge span.",
-        block(TABLE, entry(DATA1, 4) + entry(DATA1, 3)),
+        block(TABLE, entry(DATA, 4) + entry(DATA, 3)),
         ERR_OFFSETS_DECREASE,
     )
     add(
@@ -1730,19 +1665,15 @@ def gen_negative() -> list[dict[str, t.Any]]:
         block(TABLE, entry(NULL, 2) + b"\xff"),
         ERR_NULL_NONEMPTY,
     )
-    add(
-        "reserved_entry_type_011",
-        "TABLE entry type 0b011 is reserved. Accepting it selects an alignment and a "
-        "span for a type the format does not define.",
-        block(TABLE, entry(RESERVED_A, 2)),
-        ERR_RESERVED_ENTRY,
-    )
-    add(
-        "reserved_entry_type_111",
-        "TABLE entry type 0b111. Reserved. Same fall-through hazard as the reserved block type.",
-        block(TABLE, entry(RESERVED_B, 2)),
-        ERR_RESERVED_ENTRY,
-    )
+    for type_bits in RESERVED_TYPES:
+        add(
+            f"reserved_entry_type_{type_bits:03b}",
+            f"TABLE entry type 0b{type_bits:03b} is reserved. Accepting it "
+            "assigns a span to a type the format does not define. Same "
+            "fall-through hazard as the reserved block type.",
+            block(TABLE, entry(type_bits, 2)),
+            ERR_RESERVED_ENTRY,
+        )
     add(
         "struct_id_ff00",
         "struct_id 0xff00, the bottom of the reserved codec range 0xff00-0xfffe. "
@@ -1758,68 +1689,21 @@ def gen_negative() -> list[dict[str, t.Any]]:
         ERR_STRUCT_ID,
     )
 
-    # Raw offsets increase, but DATA4's aligned start is past the payload.
-    past_end = bytearray(6)
-    past_end[0:2] = entry(DATA1, 4)
-    past_end[2:4] = entry(DATA4, 5)
-    add(
-        "align_up_past_byte_size",
-        "Entry values 4, 5 are non-decreasing and both <= byte_size 6. The second "
-        "entry is DATA4, so its start is align_up(5, 4) = 8, which is past both the "
-        "span end and the payload. A reader that bounds-checks the raw offset and "
-        "then reads from the aligned start walks off the buffer.",
-        block(TABLE, bytes(past_end)),
-        ERR_ALIGN,
-    )
-
-    # The case the spec calls out: raw offsets ascend, aligned starts do not,
-    # and the aligned start is still inside the buffer.
-    inside = bytearray(10)
-    inside[0:2] = entry(DATA1, 6)
-    inside[2:4] = entry(DATA4, 7)
-    inside[4:6] = entry(DATA1, 7)
-    add(
-        "align_up_start_reordered",
-        "Entry values 6, 7, 7 are non-decreasing. The DATA4 entry's aligned start "
-        "is align_up(7, 4) = 8, which is past its span end (7) but still inside "
-        "the 10-byte payload. The following DATA1 entry starts at 7, so the aligned "
-        "starts go 6, 8, 7: ascending on the wire, not after align-up. A check of "
-        "only `start <= byte_size` accepts this, and a 4-byte read from offset 8 "
-        "overlaps the next span and runs off the end.",
-        block(TABLE, bytes(inside)),
-        ERR_ALIGN,
-    )
-
-    # start == byte_size (so `start <= size` and even `start < 8192` pass) but start > end.
-    at_cap = bytearray(SIZE_MAX)
-    at_cap[0:2] = entry(DATA1, 6)
-    at_cap[2:4] = entry(DATA4, 8185)
-    at_cap[4:6] = entry(DATA1, 8186)
-    add(
-        "align_up_at_size_max",
-        "Same shape at the top of the block. DATA4 value 8185 aligns to 8188, which "
-        "equals byte_size, so `start <= byte_size` passes, but the span ends at 8186. "
-        "The block is exactly 8192 bytes. A 4-byte read from payload offset 8188 "
-        "starts at the first byte past the block.",
-        block(TABLE, bytes(at_cap)),
-        ERR_ALIGN,
-    )
-
     add(
         "nesting_depth_exceeded_by_one",
-        "Seventeen nested TABLE arrays around one DATA1 byte. The block starts at "
+        "Seventeen nested TABLE arrays around one DATA byte. The block starts at "
         "budget 16, so the seventeenth TABLE is entered with budget 0 and must be "
         "rejected. One fewer nesting is nesting_depth_exact_max. A reader that "
         "starts the budget at 17, or that still accepts a TABLE at budget 0, "
         "accepts this.",
-        table_block(nest_tables(NESTING_DEPTH_MAX + 1, data1_table(b"\x2a"))),
+        table_block(nest_tables(NESTING_DEPTH_MAX + 1, data_table(b"\x2a"))),
         ERR_NESTING,
     )
     unbounded = max_nested_tables()
     _require(len(unbounded) == SIZE_MAX, f"unbounded nest is {len(unbounded)} bytes")
     add(
         "nesting_unbounded",
-        "2047 nested TABLE arrays, the most that fit in SIZE_MAX (the block is "
+        "4094 nested TABLE arrays, the most that fit in SIZE_MAX (the block is "
         "8192 bytes). Every level is a well-formed one-entry table; the only "
         "defect is depth. A recursive reader overflows the stack around level "
         "1000, hundreds of levels before a correct checker stops (budget hits 0 "
@@ -1832,24 +1716,17 @@ def gen_negative() -> list[dict[str, t.Any]]:
 
     add(
         "data_stride_zero",
-        "DATA1 block whose stride metadata is 0. Element count is len/stride. "
+        "DATA block whose stride metadata is 0. Element count is len/stride. "
         "A reader that divides before checking the stride crashes.",
-        data_block(b"", DATA1, stride=0),
+        data_block(b"", stride=0),
         ERR_STRIDE_ZERO,
     )
     add(
-        "data_stride_not_aligned",
-        "DATA4 block with stride 2. Stride must be a multiple of the type alignment "
-        "(4). An element pointer then is not aligned, and the last element is split.",
-        data_block(b"\x00\x00", DATA4, stride=2),
-        ERR_STRIDE_ALIGN,
-    )
-    add(
         "data_stride_exceeds_size_max",
-        "DATA1 stride 8189. The 13-bit metadata field can store it, and a 0-byte "
+        "DATA stride 8189. The 13-bit metadata field can store it, and a 0-byte "
         "payload is a multiple of every stride, but stride must be at most "
         "SIZE_MAX (8188).",
-        data_block(b"", DATA1, stride=8189),
+        data_block(b"", stride=8189),
         ERR_STRIDE_SIZE,
     )
     add(
@@ -1857,14 +1734,14 @@ def gen_negative() -> list[dict[str, t.Any]]:
         "Top 3 bits of DATA metadata are set (they must be 0) while stride is 1. "
         "A reader that uses the whole u16 as the stride gets 8193 and then divides "
         "by a value past the buffer.",
-        block(DATA1, b"\x00", (1 << 13) | 1),
+        block(DATA, b"\x00", (1 << 13) | 1),
         ERR_DATA_RESERVED,
     )
     add(
         "data_length_not_multiple_of_stride",
-        "DATA4 stride 4 with 5 payload bytes. The last byte is a partial element. "
+        "DATA stride 4 with 5 payload bytes. The last byte is a partial element. "
         "A reader that rounds the count up reads one element past the payload.",
-        data_block(b"\x00" * 5, DATA4, stride=4),
+        data_block(b"\x00" * 5, stride=4),
         ERR_DATA_LENGTH,
     )
 
@@ -1873,17 +1750,17 @@ def gen_negative() -> list[dict[str, t.Any]]:
         "links_block_one_link",
         "LINKS block with a single link. A block must have at least two; one link "
         "is a pointless redirect and is only legal as a LINKS array inside a TABLE.",
-        links_block(one_link, DATA1, 0),
+        links_block(one_link, DATA, 0),
         ERR_LINKS_BLOCK_SHORT,
     )
     add(
         "links_block_empty",
         "LINKS block with an empty payload. There is no link to follow, and element "
         "count taken from 'the last limit' reads off the end of the header.",
-        links_block(b"", DATA1, 0),
+        links_block(b"", DATA, 0),
         ERR_LINKS_EMPTY,
     )
-    # Empty LINKS span: two entries, the LINKS one aligned onto an empty range.
+    # Empty LINKS span: two entries, the LINKS one with an empty range.
     empty_links = entry(LINKS, 4) + entry(NULL, 4)
     add(
         "embedded_empty_links",
@@ -1898,7 +1775,7 @@ def gen_negative() -> list[dict[str, t.Any]]:
         "First link limit is 0. Limits are 1-based cumulative counts and must be "
         "non-zero. A reader that skips a zero limit, or that allocates `limit` "
         "elements, handles this edge instead of rejecting the block.",
-        links_block(two_zero, DATA1, 0),
+        links_block(two_zero, DATA, 0),
         ERR_LIMIT_ZERO,
     )
     two_equal = link_bytes(b"\x33" * 32, 5) + link_bytes(b"\x33" * 32, 5)
@@ -1907,7 +1784,7 @@ def gen_negative() -> list[dict[str, t.Any]]:
         "Both limits are 5. Limits must strictly increase, so the second stated "
         "count would be 0. A reader that then fetches a block and compares to 0 "
         "disagrees with every legal element count.",
-        links_block(two_equal, DATA1, 0),
+        links_block(two_equal, DATA, 0),
         ERR_LIMITS,
     )
     two_down = link_bytes(b"\x44" * 32, 2) + link_bytes(b"\x44" * 32, 1)
@@ -1916,14 +1793,14 @@ def gen_negative() -> list[dict[str, t.Any]]:
         "Limits go 2 then 1. A uint32 subtraction wraps to 2^32-1, so a reader "
         "that does not check the order allocates four billion elements for the "
         "second link.",
-        links_block(two_down, DATA1, 0),
+        links_block(two_down, DATA, 0),
         ERR_LIMITS,
     )
     add(
         "links_length_not_multiple",
         "LINKS payload is 73 bytes, one past two links. A reader that rounds up "
         "parses a third link from the trailing byte plus whatever follows the block.",
-        links_block(b"\x00" * (LINK_SIZE * 2 + 1), DATA1, 0),
+        links_block(b"\x00" * (LINK_SIZE * 2 + 1), DATA, 0),
         ERR_LINKS_LENGTH,
     )
     two_ok = link_bytes(b"\x55" * 32, 1) + link_bytes(b"\x55" * 32, 2)
@@ -1933,7 +1810,7 @@ def gen_negative() -> list[dict[str, t.Any]]:
         "DESCENT_DEPTH_MAX - 1 = 4. Budget 5 exists only for a LINKS array "
         "embedded in a TABLE, and it is not written down. Off-by-one here lets "
         "a block claim a deeper tree than a child is allowed to have.",
-        links_block(two_ok, DATA1, DESCENT_DEPTH_MAX),
+        links_block(two_ok, DATA, DESCENT_DEPTH_MAX),
         ERR_DESCENT_STORED,
     )
     add(
@@ -1941,7 +1818,7 @@ def gen_negative() -> list[dict[str, t.Any]]:
         "Low 10 bits of LINKS metadata are non-zero. Those bits are reserved and "
         "must be zero. leaf_type and descent on this block are otherwise legal, "
         "so a reader that checks only those two fields accepts it.",
-        links_block(two_ok, DATA1, 0, reserved=1),
+        links_block(two_ok, DATA, 0, reserved=1),
         ERR_LINKS_RESERVED,
     )
     add(
@@ -1960,9 +1837,9 @@ def gen_negative() -> list[dict[str, t.Any]]:
     )
     add(
         "leaf_type_reserved",
-        "leaf_type is reserved type 0b011. The block is otherwise a well-formed "
-        "two-link LINKS block of descent 0.",
-        links_block(two_ok, RESERVED_A, 0),
+        "leaf_type is reserved type 0b100 (formerly DATA1). The block is "
+        "otherwise a well-formed two-link LINKS block of descent 0.",
+        links_block(two_ok, RESERVED_TYPES[0], 0),
         ERR_LEAF_TYPE,
     )
     add(
@@ -1972,39 +1849,32 @@ def gen_negative() -> list[dict[str, t.Any]]:
         block(TABLE, table_with_bodies([(LINKS, b"\x00" * 37)])),
         ERR_LINKS_LENGTH,
     )
-    add(
-        "data2_stride_not_multiple",
-        "A DATA2 block with stride 3. Stride must be a multiple of the type "
-        "alignment (2).",
-        data_block(b"\x00\x00", DATA2, stride=3),
-        ERR_STRIDE_ALIGN,
-    )
 
-    inner_leaf_1 = data_block(b"\x01", DATA1, stride=1)
-    inner_leaf_2 = data_block(b"\x02", DATA1, stride=1)
+    inner_leaf_1 = data_block(b"\x01", stride=1)
+    inner_leaf_2 = data_block(b"\x02", stride=1)
     inner_links_body = link_bytes(sha(inner_leaf_1), 1) + link_bytes(
         sha(inner_leaf_2), 2
     )
-    inner_links = links_block(inner_links_body, DATA1, 0)
-    data2_leaf = data_block(b"\x03\x00", DATA2, stride=2)
+    inner_links = links_block(inner_links_body, DATA, 0)
+    table_leaf = table_block(data_table(b"\x03"))
     leaf_mismatch_root = links_block(
-        link_bytes(sha(inner_links), 2) + link_bytes(sha(data2_leaf), 3),
-        DATA2,
+        link_bytes(sha(inner_links), 2) + link_bytes(sha(table_leaf), 3),
+        TABLE,
         0,
     )
     vectors.append(
         graph_negative(
             "links_leaf_type_mismatch",
-            "A LINKS block declares DATA2 but its first child is a LINKS "
-            "block with leaf_type DATA1.",
+            "A LINKS block declares TABLE but its first child is a LINKS "
+            "block with leaf_type DATA.",
             leaf_mismatch_root,
             ERR_LEAF_MISMATCH,
-            [inner_leaf_1, inner_leaf_2, inner_links, data2_leaf],
+            [inner_leaf_1, inner_leaf_2, inner_links, table_leaf],
         )
     )
 
-    block_leaf_data = data_block(b"\x01", DATA1, stride=1)
-    block_leaf_table = table_block(data1_table(b"\x02"))
+    block_leaf_data = data_block(b"\x01", stride=1)
+    block_leaf_table = table_block(data_table(b"\x02"))
     block_leaf_root = links_block(
         link_bytes(sha(block_leaf_data), 1)
         + link_bytes(sha(block_leaf_table), 2),
@@ -2014,7 +1884,7 @@ def gen_negative() -> list[dict[str, t.Any]]:
     vectors.append(
         graph_negative(
             "links_block_leaf_type_mismatch",
-            "A LINKS block declares TABLE but its first child is a DATA1 block.",
+            "A LINKS block declares TABLE but its first child is a DATA block.",
             block_leaf_root,
             ERR_BLOCK_LEAF,
             [block_leaf_data, block_leaf_table],
@@ -2022,7 +1892,7 @@ def gen_negative() -> list[dict[str, t.Any]]:
     )
 
     missing_root = links_block(
-        link_bytes(b"\x11" * 32, 1) + link_bytes(b"\x22" * 32, 2), DATA1, 0
+        link_bytes(b"\x11" * 32, 1) + link_bytes(b"\x22" * 32, 2), DATA, 0
     )
     vectors.append(
         graph_negative(
@@ -2049,7 +1919,7 @@ def gen_negative_schema() -> list[dict[str, t.Any]]:
 
     required_schema = struct_schema([(0, "name", "bytes"), (1, "value", "u32")])
     required_root = table_block(
-        table_with_bodies([(NULL, b""), (DATA4, b"\x2a\x00\x00\x00")])
+        table_with_bodies([(NULL, b""), (DATA, b"\x2a\x00\x00\x00")])
     )
     vectors.append(
         schema_negative(
@@ -2074,7 +1944,7 @@ def gen_negative_schema() -> list[dict[str, t.Any]]:
         )
     )
 
-    overlong_root = table_block(data1_table(b"\x01\x02"))
+    overlong_root = table_block(data_table(b"\x01\x02"))
     vectors.append(
         schema_negative(
             "overlong_compact_u8",
@@ -2086,26 +1956,27 @@ def gen_negative_schema() -> list[dict[str, t.Any]]:
         )
     )
 
-    wrong_align_root = table_block(data1_table(b"\x00" * 8))
+    ragged_root = table_block(data_table(b"\x00" * 7))
     vectors.append(
         schema_negative(
-            "wrong_data_alignment",
-            "A u32 list encoded as DATA1 instead of DATA4. The codec accepts "
-            "the span; the schema reader must reject the array type.",
+            "embedded_data_not_multiple_of_stride",
+            "A u32 list embedded as a 7-byte DATA span. An embedded span carries "
+            "no stride, so the codec accepts it; the schema reader knows the "
+            "stride is 4 and must reject the partial element.",
             struct_schema([(0, "ids", "u32<..>")]),
-            wrong_align_root,
-            "Array type mismatch",
+            ragged_root,
+            "not a multiple of stride",
         )
     )
 
-    stride_leaf = data_block(b"\x00" * 8, DATA4, stride=8)
+    stride_leaf = data_block(b"\x00" * 8, stride=8)
     stride_root = table_block(
         table_with_bodies([(LINKS, link_bytes(sha(stride_leaf), 1))])
     )
     vectors.append(
         schema_negative(
             "wrong_data_stride",
-            "A u32 list is stored in a DATA4 block with stride 8. The block is "
+            "A u32 list is stored in a DATA block with stride 8. The block is "
             "codec-valid, but the schema expects stride 4.",
             struct_schema([(0, "ids", "u32<..>")]),
             stride_root,
@@ -2114,7 +1985,7 @@ def gen_negative_schema() -> list[dict[str, t.Any]]:
         )
     )
 
-    outlink_leaf = data_block(b"\x2a", DATA1, stride=1)
+    outlink_leaf = data_block(b"\x2a", stride=1)
     outlink_root = table_block(
         table_with_bodies([(LINKS, link_bytes(sha(outlink_leaf), 1))])
     )
@@ -2130,7 +2001,7 @@ def gen_negative_schema() -> list[dict[str, t.Any]]:
         )
     )
 
-    mismatch_root = table_block(data1_table(b"\x01"), struct_id=0x99)
+    mismatch_root = table_block(data_table(b"\x01"), struct_id=0x99)
     vectors.append(
         schema_negative(
             "struct_id_mismatch",
@@ -2142,14 +2013,14 @@ def gen_negative_schema() -> list[dict[str, t.Any]]:
         )
     )
 
-    count_leaf = data_block(b"\x01\x02", DATA1, stride=1)
+    count_leaf = data_block(b"\x01\x02", stride=1)
     count_root = table_block(
         table_with_bodies([(LINKS, link_bytes(sha(count_leaf), 1))])
     )
     vectors.append(
         schema_negative(
             "outlink_count_mismatch",
-            "A one-link outlink says 1 element, but the target DATA1 block "
+            "A one-link outlink says 1 element, but the target DATA block "
             "contains 2. The link's stated element count must match the fetched "
             "block.",
             struct_schema([(0, "data", "bytes")]),
@@ -2209,7 +2080,7 @@ def table_link_dag(fanout: int, levels: int) -> list[bytes]:
     Stated counts match. Level 1's links say 1 (the leaf). Every higher table
     has ``fanout`` elements, so its parent's links say ``fanout``.
     """
-    leaf = table_block(data1_table(b"\x01"))
+    leaf = table_block(data_table(b"\x01"))
     blocks = [leaf]
     digest = sha(leaf)
     child_count = 1
@@ -2224,19 +2095,19 @@ def table_link_dag(fanout: int, levels: int) -> list[bytes]:
 
 
 def links_dag(fanout: int, levels: int, descents: list[int]) -> list[bytes]:
-    """``levels`` LINKS blocks above a one-byte DATA1 leaf. Built leaf-up, so
+    """``levels`` LINKS blocks above a one-byte DATA leaf. Built leaf-up, so
     ``descents[0]`` is the block that points at the leaf and ``descents[-1]``
     is the root. Counts stay consistent: last limit at level ``k`` is ``fanout ** (k+1)``.
     """
     if len(descents) != levels:
         raise ValueError("one descent per level")
-    leaf = data_block(b"\x11", DATA1, stride=1)
+    leaf = data_block(b"\x11", stride=1)
     blocks = [leaf]
     digest = sha(leaf)
     child_count = 1
     for depth in descents:
         body = _fanout_links(digest, child_count, fanout)
-        current = links_block(body, DATA1, depth)
+        current = links_block(body, DATA, depth)
         blocks.append(current)
         digest = sha(current)
         child_count = child_count * fanout
@@ -2249,7 +2120,7 @@ def table_outlink_chain(length: int) -> list[bytes]:
     """``length`` distinct TABLE blocks. Each holds one link to the next. The
     leaf is a one-byte table. Nesting budget restarts at 16 on every fetch.
     """
-    leaf = table_block(data1_table(b"\x01"))
+    leaf = table_block(data_table(b"\x01"))
     blocks = [leaf]
     digest = sha(leaf)
     for _ in range(length - 1):
@@ -2326,7 +2197,7 @@ def gen_link_dag_bombs() -> list[dict[str, t.Any]]:
         dag_vector(
             "links_dag_valid_max_depth",
             "Five LINKS blocks with stored descent 4, 3, 2, 1, 0 (root first), "
-            "fan-out 8, counts consistent, leaves a 1-byte DATA1 block. This is "
+            "fan-out 8, counts consistent, leaves a 1-byte DATA block. This is "
             "the deepest legal link tree (embedded budget 5 is not used; the root "
             "is itself a block, so it stores at most 4). 8**5 = 32768 paths over "
             "6 blocks. A correct traverser accepts it and must still memoize.",
@@ -2363,7 +2234,7 @@ def gen_link_dag_bombs() -> list[dict[str, t.Any]]:
         dag_vector(
             "links_descent_exceeded_by_one",
             "Two LINKS blocks, both storing descent 1, the upper one pointing at "
-            "the lower, the lower pointing at a DATA1 leaf. Both blocks are legal "
+            "the lower, the lower pointing at a DATA leaf. Both blocks are legal "
             "alone (a descent-1 block may point straight at leaves). On the hop, "
             "the parent allows a child descent of at most 0. The child stores 1, "
             "exactly one more. stored_descent_exceeded_by_one is the matching "
@@ -2398,16 +2269,16 @@ def gen_link_dag_bombs() -> list[dict[str, t.Any]]:
         )
     )
 
-    huge_leaf = data_block(b"\x11", DATA1, stride=1)
+    huge_leaf = data_block(b"\x11", stride=1)
     huge_body = link_bytes(sha(huge_leaf), 0xFFFFFFFE) + link_bytes(
         sha(huge_leaf), 0xFFFFFFFF
     )
-    huge_root = links_block(huge_body, DATA1, 0)
+    huge_root = links_block(huge_body, DATA, 0)
     vectors.append(
         dag_vector(
             "links_huge_limit",
             "A legal LINKS block: two links, limits 0xfffffffe and 0xffffffff, "
-            "both naming a 1-byte DATA1 leaf, descent 0. The first stated count "
+            "both naming a 1-byte DATA leaf, descent 0. The first stated count "
             "is 4294967294 and the leaf's element count is 1. The mismatch is "
             "only visible after the fetch. A reader that allocates the stated "
             "count before comparing it to the block will exhaust memory on a "
@@ -2424,8 +2295,8 @@ def gen_link_dag_bombs() -> list[dict[str, t.Any]]:
 
 def main() -> None:
     # Sanity: exact max is one level under the failure, and the failure is one level over.
-    exact = table_block(nest_tables(NESTING_DEPTH_MAX, data1_table(b"\x2a")))
-    over = table_block(nest_tables(NESTING_DEPTH_MAX + 1, data1_table(b"\x2a")))
+    exact = table_block(nest_tables(NESTING_DEPTH_MAX, data_table(b"\x2a")))
+    over = table_block(nest_tables(NESTING_DEPTH_MAX + 1, data_table(b"\x2a")))
     _require(spec_error(exact) is None, "exact nesting max must be valid")
     _require(spec_error(over) == ERR_NESTING, "nesting max + 1 must fail")
     _require(len(max_nested_tables()) == SIZE_MAX, "unbounded nest must fill SIZE_MAX")

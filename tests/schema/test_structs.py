@@ -146,7 +146,7 @@ class TestRequired:
 
     def test_required_field_null_in_table(self):
         """Required field explicitly NULL should raise."""
-        value = ec.Data(data=memoryview(b"\x00" * 4), stride=4, align=1)
+        value = ec.Data(data=memoryview(b"\x00" * 4), stride=4)
         table = ec.fit_struct([None, value])
         with pytest.raises(ValueError, match="Required field"):
             decode(RequiredStruct, table)
@@ -244,8 +244,8 @@ def test_duplicate_index(store):
 class TestDecodeForwardCompat:
     def test_extra_fields_ignored(self):
         """TABLE with more entries than schema expects should still decode."""
-        data_x = ec.Data(data=memoryview(b"\x42\x00\x00\x00"), stride=4, align=1)
-        data_y = ec.Data(data=memoryview(b"\x07\x00"), stride=2, align=1)
+        data_x = ec.Data(data=memoryview(b"\x42\x00\x00\x00"), stride=4)
+        data_y = ec.Data(data=memoryview(b"\x07\x00"), stride=2)
         table = ec.fit_struct([data_x, data_y, None, None, None])
         decoded = decode(SimpleStruct, table)
         assert decoded.x == 0x42
@@ -253,7 +253,7 @@ class TestDecodeForwardCompat:
 
     def test_shorter_table_than_schema(self):
         """TABLE shorter than schema: missing fields become None."""
-        data_x = ec.Data(data=memoryview(b"\x42\x00\x00\x00"), stride=4, align=1)
+        data_x = ec.Data(data=memoryview(b"\x42\x00\x00\x00"), stride=4)
         table = ec.fit_struct([data_x])
         decoded = decode(SimpleStruct, table)
         assert decoded.x == 0x42
@@ -263,7 +263,7 @@ class TestDecodeForwardCompat:
 class TestDecodeErrors:
     def test_wrong_block_type(self):
         """Feed a DATA block where a TABLE is expected."""
-        data = ec.Data(data=memoryview(b"not a table"), stride=1, align=1)
+        data = ec.Data(data=memoryview(b"not a table"), stride=1)
         with pytest.raises(ValueError, match="Expected .* block, got"):
             decode(SimpleStruct, data)
 
@@ -274,11 +274,15 @@ class TestDecodeErrors:
         with pytest.raises((ValueError, IOError, EOFError)):
             SimpleStruct.decode(root[:4], store)
 
-    def test_wrong_data_alignment_rejected(self):
-        """A DATA1 array where `Array(U32)` (DATA4) is expected should fail."""
-        data = ec.Data(data=memoryview(b"wrong"), stride=1, align=1)
+    def test_data_size_not_multiple_of_stride_rejected(self):
+        """A 5-byte DATA span where `Array(U32)` (stride 4) is expected should fail.
+
+        wire-format-codec.md § Data arrays: a schema-aware reader MUST verify
+        that the byte size is a multiple of the stride.
+        """
+        data = ec.Data(data=memoryview(b"wrong"), stride=1)
         table_tree = ec.fit_struct([data])
-        with pytest.raises(ValueError, match="Array type mismatch"):
+        with pytest.raises(ValueError, match="not a multiple of stride"):
             decode(ArrayStruct, table_tree)
 
     def test_table_where_data_expected(self):

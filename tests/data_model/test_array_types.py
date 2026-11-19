@@ -3,8 +3,13 @@
 import pytest
 
 from hashbuffers import codec as ec
-from hashbuffers.data_model.array import BytestringType, TableArrayType, Utf8Type
-from hashbuffers.data_model.primitive import U32
+from hashbuffers.data_model.array import (
+    BytestringType,
+    DataArrayType,
+    TableArrayType,
+    Utf8Type,
+)
+from hashbuffers.data_model.primitive import U32, U64
 from hashbuffers.data_model.struct import StructField, StructType
 
 
@@ -25,7 +30,7 @@ class TestBytestringType:
         from hashbuffers.arrays import build_data_array_from_buffer
 
         bt = BytestringType()
-        array = build_data_array_from_buffer(b"linked data", align=1, stride=1).root
+        array = build_data_array_from_buffer(b"linked data", stride=1).root
         outlink = ec.OutlinkedBlock.outlink(array)
         links = ec.Links(descent_depth=0, links=[outlink.link])
         store = ec.BlockStore([outlink])
@@ -84,6 +89,32 @@ class TestUtf8Type:
         assert Utf8Type().is_outlinkable()
 
 
+class TestDataArrayType:
+    def test_embedded_span_gets_stride_from_schema(self):
+        """An embedded DATA span has no stride on the wire; configure sets it."""
+        dat = DataArrayType(U32.as_fixed())
+        span = ec.Data(stride=1, data=memoryview(b"\x01\x00\x00\x00\x02\x00\x00\x00"))
+        dat.configure(span)
+        assert span.stride == 4
+        assert list(dat.decode(span, ec.BlockStore().fetch)) == [1, 2]
+
+    def test_embedded_span_not_multiple_of_stride_rejected(self):
+        """wire-format-codec.md § Data arrays: a schema-aware reader MUST check
+        that the byte size is a multiple of the stride."""
+        dat = DataArrayType(U32.as_fixed())
+        span = ec.Data(stride=1, data=memoryview(b"\x00" * 7))
+        dat.configure(span)
+        with pytest.raises(ValueError, match="not a multiple of stride"):
+            dat.decode(span, ec.BlockStore().fetch)
+
+    def test_block_stride_mismatch_rejected(self):
+        """A DATA block carries its own stride, which must match the schema."""
+        dat = DataArrayType(U32.as_fixed())
+        block_data = ec.Data(stride=8, data=memoryview(b"\x00" * 8))
+        with pytest.raises(ValueError, match="Expected stride 4, got 8"):
+            dat.decode(block_data, ec.BlockStore().fetch)
+
+
 class TestTableArrayType:
     def _struct_type(self) -> StructType:
         return StructType([StructField(0, "x", U32)])
@@ -113,3 +144,26 @@ class TestTableArrayType:
         bat = TableArrayType(struct_type)
         result = bat.decode(tree.root, tree.outlinks.fetch)
         assert result[0]["x"] == 7
+
+    def test_embedded_data_elements_are_configured(self):
+        """Embedded DATA elements of a TABLE array get their stride from the
+        schema. u64 lists have stride 8, which no entry type implies."""
+        bat = TableArrayType(DataArrayType(U64.as_fixed()))
+        value = [[1, 2], [3]]
+        tree = bat.encode(value)
+        assert isinstance(tree.root, ec.Table)
+        decoded = bat.decode(tree.root, tree.outlinks.fetch)
+        assert [list(inner) for inner in decoded] == value
+
+    def test_outlinked_data_element_keeps_block_stride(self):
+        """An outlinked DATA element is checked against its header stride, not
+        overwritten by the schema's."""
+        wrong = ec.Data(stride=4, data=memoryview(b"\x00" * 8))
+        outlink = ec.OutlinkedBlock.outlink(wrong)
+        links = ec.Links(descent_depth=0, links=[outlink.link])
+        tree = ec.fit_table([links])
+        tree.outlinks.add(outlink)
+        bat = TableArrayType(DataArrayType(U64.as_fixed()))
+        result = bat.decode(tree.root, tree.outlinks.fetch)
+        with pytest.raises(ValueError, match="Expected stride 8, got 4"):
+            result[0]

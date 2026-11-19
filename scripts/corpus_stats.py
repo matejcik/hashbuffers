@@ -7,11 +7,12 @@ without keeping both library versions around.
 
 Each snapshot also totals, per TABLE entry type, the bytes that type consumes
 across the corpus: the 2-byte vtable slot, heap payload, and padding up to the
-next item.
+next item. The format no longer has padding, so that column is always 0; it is
+kept so new snapshots stay comparable with older ones.
 
 INLINE is not emitted by the current encoder. Scalar integer fields whose
-value fits in 13 bits are stored as DATA1 instead. The snapshot sums, for
-those fields, the DATA1 payload and the padding before the next item: that
+value fits in 13 bits are stored as DATA instead. The snapshot sums, for
+those fields, the DATA payload and the padding before the next item: that
 is the heap space enabling INLINE would drop.
 
 Run this with the *firmware* venv so trezorlib matches the corpus::
@@ -46,7 +47,7 @@ from trezorlib import messages, protobuf
 from hashbuffers import codec as ec
 from hashbuffers.data_model.common import FetchFn
 from hashbuffers.trezorproto import serialize
-from hashbuffers.util import align_up, bit_length
+from hashbuffers.util import bit_length
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_STATS_DIR = REPO_ROOT / "stats"
@@ -88,11 +89,11 @@ class EntryCost:
 
 
 def _padding_until_next(slots: Sequence[ec.Slot], index: int) -> int:
-    """Alignment gap between this slot's payload and the next slot's payload."""
-    if index + 1 >= len(slots):
-        return 0
-    nxt = slots[index + 1]
-    return align_up(nxt.entry.value, nxt.align) - nxt.entry.value
+    """Gap between this slot's payload and the next slot's payload.
+
+    Always 0: spans are packed with no padding. Kept for snapshot comparability.
+    """
+    return 0
 
 
 def _account_table(table: ec.Table, acc: dict[str, EntryCost]) -> None:
@@ -133,7 +134,7 @@ def entry_costs_of(root: bytes, store: ec.BlockStore) -> dict[str, EntryCost]:
 
 @dataclass
 class InlineSaving:
-    """Heap bytes of scalar ints that fit INLINE but are stored as DATA1.
+    """Heap bytes of scalar ints that fit INLINE but are stored as DATA.
 
     ``raw`` is the integer payload. ``padding`` is the gap before the next
     item. Both would disappear if the value lived in the vtable slot.
@@ -193,7 +194,7 @@ def _account_inline(
 
         signed = _scalar_int_signed(field)
         if signed is not None:
-            if slot.entry.type is not ec.EntryType.DATA1:
+            if slot.entry.type is not ec.EntryType.DATA:
                 continue
             raw = bytes(slot.body_bytes)
             value = int.from_bytes(raw, "little", signed=signed) if raw else 0
@@ -230,7 +231,7 @@ def _account_inline(
 def inline_savings_of(
     msg: protobuf.MessageType, root: bytes, store: ec.BlockStore
 ) -> InlineSaving:
-    """Bytes a message spends on DATA1 scalars that would fit INLINE."""
+    """Bytes a message spends on DATA scalars that would fit INLINE."""
     acc = InlineSaving()
     try:
         block = ec.Block.decode(root)
@@ -704,7 +705,7 @@ def print_report(report: dict[str, t.Any], *, top: int) -> None:
     inline_u = report.get("inline_savings", {}).get("unique")
     if inline and inline_u:
         print()
-        print("INLINE SAVINGS  (scalar ints ≤13 bits, stored as DATA1)")
+        print("INLINE SAVINGS  (scalar ints ≤13 bits, stored as DATA)")
         print(
             "  enabling INLINE would drop the payload and the padding before the next item"
         )
@@ -869,7 +870,7 @@ def print_comparison(old: dict[str, t.Any], new: dict[str, t.Any]) -> None:
         o_in = o_in or {}
         n_in = n_in or {}
         print()
-        print("INLINE SAVINGS  (weighted; bytes DATA1 ints ≤13 bits still spend)")
+        print("INLINE SAVINGS  (weighted; bytes DATA ints ≤13 bits still spend)")
         print(f"  {'':<10} {'old':>12} {'new':>12} {'Δ':>12}")
         for key in ("count", "raw", "padding", "total"):
             ov = int(o_in.get(key, 0))

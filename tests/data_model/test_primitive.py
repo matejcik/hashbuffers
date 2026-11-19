@@ -36,7 +36,7 @@ class TestCompactInt:
         assert I32.decode(I32.encode(0).root, _no_fetch) == 0
 
     def test_overlong_encoding_rejected(self):
-        array = ec.Data(align=1, stride=1, data=memoryview(b"\x01\x02\x03"))
+        array = ec.Data(stride=1, data=memoryview(b"\x01\x02\x03"))
         with pytest.raises(ValueError, match="longer"):
             U8.decode(array, _no_fetch)
 
@@ -54,10 +54,6 @@ class TestPrimitiveInt:
     def test_get_size(self):
         assert U8.as_fixed().get_size() == 1
         assert U32.as_fixed().get_size() == 4
-
-    def test_get_alignment(self):
-        assert U8.as_fixed().get_alignment() == 1
-        assert I32.as_fixed().get_alignment() == 4
 
     def test_encode(self, store):
         array = U8.encode(5).root
@@ -81,9 +77,6 @@ class TestPrimitiveFloat:
     def test_f32_get_size(self):
         assert F32.as_fixed().get_size() == 4
 
-    def test_f32_get_alignment(self):
-        assert F32.as_fixed().get_alignment() == 4
-
     def test_f64_get_size(self):
         assert F64.as_fixed().get_size() == 8
 
@@ -106,11 +99,10 @@ class TestPrimitiveFloat:
     def test_scalar_is_single_element_data4(self, field_type, size):
         """wire-format-schema.md § Floating-point types.
 
-        A float member is encoded as a *single-element* `DATA4` array of the
-        corresponding primitive, so the stride is the type's size.
+        A float member is encoded as a *single-element* `DATA` array whose
+        stride is the type's size.
         """
         array = field_type.encode(1.5).root
         assert isinstance(array, ec.Data)
-        assert array.align == 4
         assert array.stride == size
         assert array.element_count() == 1
