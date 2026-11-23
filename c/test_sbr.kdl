@@ -1,0 +1,49 @@
+hashbuffers-schema "0.1"
+
+enum Color u8 {
+    @0 RED
+    @1 GREEN
+}
+
+enum Level u16 open {
+    @0 LOW
+    @1 HIGH
+}
+
+struct Point {
+    @0 x i16
+    @1 y i16
+}
+
+struct Msg @7 {
+    @0 id u32
+    @1 name string
+    @2 color Color
+    @3 delta i16
+    @4 ratio f32
+    @5 big u64
+    @6 flag bool
+    @7 point Point
+    @8 opt u8 optional
+    @9 note string default="hi"
+    @10 nums u16<..>
+    @11 digest u8<4>
+    @12 grid u16<2><..>
+    @13 words string<..>
+    @14 points Point<..>
+    @15 tags string<..> default=empty
+    @16 matrix u8<..><..>
+    @17 level Level optional
+    @18 dbl f64 default=2.5
+    @19 count i32 default=-5
+}
+
+union Shape @9 {
+    @0 pt Point
+    @1 radius u32
+    @2 label string
+}
+
+struct Holder {
+    @0 shape Shape
+}

@@ -1,5 +1,10 @@
 #pragma once
 
+/* Hashbuffers C reader. No value on the wire has an alignment requirement, so nothing
+ * here casts the byte buffer to a wider type: every multi-byte load is
+ * assembled from bytes. Compilers fuse those into single loads on targets
+ * that allow unaligned access (Cortex-M3/M4/M33, x86, aarch64). */
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -16,28 +21,22 @@ extern "C" {
 #define HASHBUF_BLOCK_MAX 8192u
 #define HASHBUF_HEADER_SIZE 4u
 #define HASHBUF_LINK_SIZE 36u
+#define HASHBUF_DIGEST_SIZE 32u
 #define HASHBUF_LINKS_PER_BLOCK (HASHBUF_SIZE_MAX / HASHBUF_LINK_SIZE)
 #define HASHBUF_STRUCT_ID_UNSPECIFIED 0xFFFFu
 
 #define HASHBUF_VALUE_BITS 13u
 #define HASHBUF_VALUE_MASK 0x1FFFu
 
-#if !defined(__BYTE_ORDER__) || !defined(__ORDER_LITTLE_ENDIAN__)
-#error "hashbuf requires a compiler that defines __BYTE_ORDER__"
-#endif
-#if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
-#error "hashbuf requires a little-endian target"
-#endif
-
 typedef enum {
     HASHBUF_TYPE_NULL = 0x0,
     HASHBUF_TYPE_TABLE = 0x1,
     HASHBUF_TYPE_LINKS = 0x2,
-    HASHBUF_TYPE_RESERVED_A = 0x3,
-    HASHBUF_TYPE_DATA1 = 0x4,
-    HASHBUF_TYPE_DATA2 = 0x5,
-    HASHBUF_TYPE_DATA4 = 0x6,
-    HASHBUF_TYPE_RESERVED_B = 0x7,
+    HASHBUF_TYPE_DATA = 0x3,
+    HASHBUF_TYPE_RESERVED_4 = 0x4,
+    HASHBUF_TYPE_RESERVED_5 = 0x5,
+    HASHBUF_TYPE_RESERVED_6 = 0x6,
+    HASHBUF_TYPE_RESERVED_7 = 0x7,
 } hashbuf_type;
 
 typedef enum {
@@ -54,54 +53,112 @@ typedef enum {
     HASHBUF_ERR_BAD_LEAF_TYPE,
     HASHBUF_ERR_BAD_ARGUMENT,
     HASHBUF_ERR_NO_SPACE,
+    /* Schema layer (hashbuf_sbr.h). */
+    HASHBUF_ERR_LINK_UNSUPPORTED,
+    HASHBUF_ERR_MISSING_REQUIRED,
+    HASHBUF_ERR_SCHEMA_MISMATCH,
+    HASHBUF_ERR_BAD_ENUM,
+    HASHBUF_ERR_BAD_UTF8,
+    HASHBUF_ERR_BAD_STRUCT_ID,
+    HASHBUF_ERR_BAD_VARIANT,
 } hashbuf_status;
 
-#define HB_INLINE static inline __attribute__((always_inline))
+/* ---- little-endian loads and stores at any address ---- */
 
-/* uint8_t aliases any object. Wider loads need may_alias so a cast from the
- * byte buffer is a defined load. u64/i64/f64 are aligned to 4 on the wire. */
-typedef uint16_t __attribute__((may_alias)) hb_u16;
-typedef uint32_t __attribute__((may_alias)) hb_u32;
-typedef int16_t __attribute__((may_alias)) hb_i16;
-typedef int32_t __attribute__((may_alias)) hb_i32;
-typedef float __attribute__((may_alias)) hb_f32;
-typedef uint64_t __attribute__((may_alias, aligned(4))) hb_u64;
-typedef int64_t __attribute__((may_alias, aligned(4))) hb_i64;
-typedef double __attribute__((may_alias, aligned(4))) hb_f64;
+static inline uint16_t hb_rd_u16(const uint8_t *p) {
+    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+static inline uint32_t hb_rd_u32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[3] << 24);
+}
+static inline uint64_t hb_rd_u64(const uint8_t *p) {
+    return (uint64_t)hb_rd_u32(p) | ((uint64_t)hb_rd_u32(p + 4) << 32);
+}
+/* Signed and float loads reinterpret the unsigned bits with memcpy, which is
+ * defined for any value. Floats assume IEEE 754 with integer byte order. */
+static inline int16_t hb_rd_i16(const uint8_t *p) {
+    uint16_t u = hb_rd_u16(p);
+    int16_t v;
+    memcpy(&v, &u, sizeof v);
+    return v;
+}
+static inline int32_t hb_rd_i32(const uint8_t *p) {
+    uint32_t u = hb_rd_u32(p);
+    int32_t v;
+    memcpy(&v, &u, sizeof v);
+    return v;
+}
+static inline int64_t hb_rd_i64(const uint8_t *p) {
+    uint64_t u = hb_rd_u64(p);
+    int64_t v;
+    memcpy(&v, &u, sizeof v);
+    return v;
+}
+static inline float hb_rd_f32(const uint8_t *p) {
+    uint32_t u = hb_rd_u32(p);
+    float v;
+    memcpy(&v, &u, sizeof v);
+    return v;
+}
+static inline double hb_rd_f64(const uint8_t *p) {
+    uint64_t u = hb_rd_u64(p);
+    double v;
+    memcpy(&v, &u, sizeof v);
+    return v;
+}
 
-_Static_assert(__alignof__(hb_u16) == 2, "u16 alignment");
-_Static_assert(__alignof__(hb_u32) == 4, "u32 alignment");
-_Static_assert(__alignof__(hb_u64) == 4, "u64 wire alignment");
-_Static_assert(__alignof__(hb_f64) == 4, "f64 wire alignment");
+static inline void hb_wr_u16(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+}
+static inline void hb_wr_u32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+static inline void hb_wr_u64(uint8_t *p, uint64_t v) {
+    hb_wr_u32(p, (uint32_t)v);
+    hb_wr_u32(p + 4, (uint32_t)(v >> 32));
+}
+
+/* ---- entries ---- */
 
 typedef struct hashbuf_entry {
     hashbuf_type type;
     uint16_t value;
 } hashbuf_entry;
 
-/* Wire image of one block. Payload length is entry.value. The struct is the
- * bytes: do not copy it. data is 4-aligned because the block is. */
-typedef struct __attribute__((aligned(4), may_alias)) hashbuf_block {
-    hb_u16 entry;
-    hb_u16 metadata;
-    uint8_t data[];
+static inline hashbuf_entry hashbuf_entry_decode(uint16_t raw) {
+    hashbuf_entry entry;
+    entry.type = (hashbuf_type)((raw >> HASHBUF_VALUE_BITS) & 7u);
+    entry.value = (uint16_t)(raw & HASHBUF_VALUE_MASK);
+    return entry;
+}
+
+static inline uint16_t hashbuf_entry_encode(hashbuf_entry entry) {
+    return (uint16_t)(((uint16_t)entry.type << HASHBUF_VALUE_BITS) |
+                      (entry.value & HASHBUF_VALUE_MASK));
+}
+
+static inline hashbuf_entry hashbuf_entry_read(const uint8_t *p) {
+    return hashbuf_entry_decode(hb_rd_u16(p));
+}
+
+/* ---- views ----
+ * Views point into the caller's buffer and hold decoded header fields. They
+ * are ordinary structs: copy them freely. The buffer may be at any address. */
+
+typedef struct hashbuf_block {
+    const uint8_t *bytes; /* header start; payload at bytes + HEADER_SIZE */
+    hashbuf_entry entry;
+    uint16_t metadata;
 } hashbuf_block;
 
-_Static_assert(sizeof(hashbuf_block) == HASHBUF_HEADER_SIZE, "header is 4 bytes");
-_Static_assert(__alignof__(hashbuf_block) == 4, "block alignment");
-
-/* Wire image of one link. limit is a native load on a little-endian target. */
-typedef struct __attribute__((aligned(4), may_alias)) hb_link {
-    uint8_t digest[32];
-    hb_u32 limit;
-} hb_link;
-
-_Static_assert(sizeof(hb_link) == HASHBUF_LINK_SIZE, "link is 36 bytes");
-_Static_assert(__alignof__(hb_link) == 4, "link alignment");
-
-/* Host-side link, for builders. Not an overlay. */
+/* Host-side link, for builders. */
 typedef struct hashbuf_link {
-    uint8_t digest[32];
+    uint8_t digest[HASHBUF_DIGEST_SIZE];
     uint32_t limit;
 } hashbuf_link;
 
@@ -109,8 +166,8 @@ typedef struct hashbuf_link {
  * hashbuf_array, so array.type is the live arm. NULL has no arm.
  * Embedded DATA from hashbuf_table_get leaves stride 0: the bytes do not
  * carry it. A block decode fills stride from the header.
- * Table offsets are relative to (const uint8_t *)entries. size is the byte
- * length of the table; the last entry ends there. */
+ * Table offsets are relative to entries. size is the byte length of the
+ * table; the last entry ends there. */
 typedef struct hashbuf_data {
     hashbuf_type type;
     const uint8_t *data;
@@ -120,7 +177,7 @@ typedef struct hashbuf_data {
 
 typedef struct hashbuf_table {
     hashbuf_type type;
-    const hb_u16 *entries;
+    const uint8_t *entries;
     uint16_t size;
     uint16_t entry_count;
     uint8_t nesting_depth;
@@ -129,11 +186,19 @@ typedef struct hashbuf_table {
 
 typedef struct hashbuf_links {
     hashbuf_type type;
-    const hb_link *links;
+    const uint8_t *links;
     uint16_t link_count;
     hashbuf_type leaf_type;
     uint8_t descent_depth;
 } hashbuf_links;
+
+/* The raw bytes of one table entry: its decoded entry, and the span it covers.
+ * data is NULL for an index past entry_count. */
+typedef struct hashbuf_span {
+    hashbuf_entry entry;
+    const uint8_t *data;
+    uint16_t size;
+} hashbuf_span;
 
 typedef union hashbuf_array {
     hashbuf_type type;
@@ -170,85 +235,52 @@ static inline const char *hashbuf_strerror(hashbuf_status status) {
         return "invalid argument";
     case HASHBUF_ERR_NO_SPACE:
         return "output buffer too small";
+    case HASHBUF_ERR_LINK_UNSUPPORTED:
+        return "links are not supported by the single-block reader";
+    case HASHBUF_ERR_MISSING_REQUIRED:
+        return "required member is missing";
+    case HASHBUF_ERR_SCHEMA_MISMATCH:
+        return "value does not match the schema";
+    case HASHBUF_ERR_BAD_ENUM:
+        return "value is not a member of a sealed enum";
+    case HASHBUF_ERR_BAD_UTF8:
+        return "invalid UTF-8";
+    case HASHBUF_ERR_BAD_STRUCT_ID:
+        return "struct_id does not match the schema";
+    case HASHBUF_ERR_BAD_VARIANT:
+        return "unknown union variant";
     }
     return "unknown error";
 }
 
-static inline bool hb_aligned(const void *p, size_t align) {
-    return p != NULL && ((uintptr_t)p & (align - 1)) == 0;
-}
-
-static inline size_t hashbuf_align_up(size_t value, size_t align) {
-    return (value + align - 1) & ~(align - 1);
-}
-
-static inline unsigned hashbuf_type_align(hashbuf_type type) {
-    switch (type) {
-    case HASHBUF_TYPE_DATA2:
-        return 2;
-    case HASHBUF_TYPE_TABLE:
-    case HASHBUF_TYPE_LINKS:
-    case HASHBUF_TYPE_DATA4:
-        return 4;
-    default:
-        return 1;
-    }
-}
-
-static inline bool hashbuf_type_is_data(hashbuf_type type) {
-    return type == HASHBUF_TYPE_DATA1 || type == HASHBUF_TYPE_DATA2 ||
-           type == HASHBUF_TYPE_DATA4;
-}
-
 static inline bool hashbuf_type_is_valid_entry(hashbuf_type type) {
     return type == HASHBUF_TYPE_NULL || type == HASHBUF_TYPE_TABLE ||
-           type == HASHBUF_TYPE_LINKS || hashbuf_type_is_data(type);
+           type == HASHBUF_TYPE_LINKS || type == HASHBUF_TYPE_DATA;
 }
 
 static inline bool hashbuf_type_is_valid_block(hashbuf_type type) {
     return type == HASHBUF_TYPE_TABLE || type == HASHBUF_TYPE_LINKS ||
-           hashbuf_type_is_data(type);
+           type == HASHBUF_TYPE_DATA;
 }
 
 static inline bool hashbuf_type_is_valid_leaf(hashbuf_type type) {
-    return type == HASHBUF_TYPE_TABLE || hashbuf_type_is_data(type);
-}
-
-static inline hashbuf_type hashbuf_data_type_for_align(unsigned align) {
-    switch (align) {
-    case 1:
-        return HASHBUF_TYPE_DATA1;
-    case 2:
-        return HASHBUF_TYPE_DATA2;
-    case 4:
-        return HASHBUF_TYPE_DATA4;
-    default:
-        return HASHBUF_TYPE_NULL;
-    }
+    return type == HASHBUF_TYPE_TABLE || type == HASHBUF_TYPE_DATA;
 }
 
 static inline bool hashbuf_struct_id_reserved(uint16_t struct_id) {
     return struct_id >= 0xff00u && struct_id != HASHBUF_STRUCT_ID_UNSPECIFIED;
 }
 
-static inline hashbuf_entry hashbuf_entry_decode(uint16_t raw) {
-    hashbuf_entry entry;
-    entry.type = (hashbuf_type)((raw >> HASHBUF_VALUE_BITS) & 7u);
-    entry.value = (uint16_t)(raw & HASHBUF_VALUE_MASK);
-    return entry;
-}
-
-static inline uint16_t hashbuf_entry_encode(hashbuf_entry entry) {
-    return (uint16_t)(((uint16_t)entry.type << HASHBUF_VALUE_BITS) |
-                      (entry.value & HASHBUF_VALUE_MASK));
-}
-
 static inline hashbuf_type hashbuf_block_type(const hashbuf_block *block) {
-    return hashbuf_entry_decode(block->entry).type;
+    return block->entry.type;
 }
 
 static inline uint16_t hashbuf_block_payload_size(const hashbuf_block *block) {
-    return hashbuf_entry_decode(block->entry).value;
+    return block->entry.value;
+}
+
+static inline const uint8_t *hashbuf_block_payload(const hashbuf_block *block) {
+    return block->bytes + HASHBUF_HEADER_SIZE;
 }
 
 static inline uint16_t hashbuf_data_stride(uint16_t metadata) {
@@ -274,57 +306,79 @@ static inline uint32_t hashbuf_data_count(const hashbuf_data *data) {
     return (uint32_t)data->size / data->stride;
 }
 
-HB_INLINE uint16_t hb_rd_u16(const hb_u16 *p) { return *p; }
-HB_INLINE uint32_t hb_rd_u32(const hb_u32 *p) { return *p; }
-HB_INLINE uint64_t hb_rd_u64(const hb_u64 *p) { return *p; }
-HB_INLINE int16_t hb_rd_i16(const hb_u16 *p) { return (int16_t)*p; }
-HB_INLINE int32_t hb_rd_i32(const hb_u32 *p) { return (int32_t)*p; }
-HB_INLINE int64_t hb_rd_i64(const hb_u64 *p) { return (int64_t)*p; }
-HB_INLINE float hb_rd_f32(const hb_f32 *p) { return *p; }
-HB_INLINE double hb_rd_f64(const hb_f64 *p) { return *p; }
+/* Unchecked accessors. index must be below entry_count / link_count. */
+static inline hashbuf_entry hashbuf_table_entry(const hashbuf_table *table,
+                                                uint16_t index) {
+    return hashbuf_entry_read(table->entries + 2u * index);
+}
 
-HB_INLINE void hb_wr_u16(hb_u16 *p, uint16_t v) { *p = v; }
-HB_INLINE void hb_wr_u32(hb_u32 *p, uint32_t v) { *p = v; }
-HB_INLINE void hb_wr_u64(hb_u64 *p, uint64_t v) { *p = v; }
+static inline const uint8_t *hashbuf_links_digest(const hashbuf_links *links,
+                                                  uint16_t index) {
+    return links->links + (size_t)index * HASHBUF_LINK_SIZE;
+}
 
-/* Compact integers are DATA1 spans of 0..width bytes at alignment 1.
- * n == 0 is zero. A longer span than the type is rejected. Extra high bytes
- * that still fit the width are accepted. */
+static inline uint32_t hashbuf_links_limit(const hashbuf_links *links,
+                                           uint16_t index) {
+    return hb_rd_u32(links->links + (size_t)index * HASHBUF_LINK_SIZE +
+                     HASHBUF_DIGEST_SIZE);
+}
+
+/* ---- compact integers ----
+ * DATA spans of 0..width bytes. n == 0 is zero. A longer span than the type
+ * is rejected. Extra high bytes that still fit the width are accepted.
+ * Assembled from bytes, so the result does not depend on host byte order. */
+
+static inline hashbuf_status hb_compact_load(const uint8_t *p, size_t n,
+                                             size_t width, bool is_signed,
+                                             uint64_t *out) {
+    uint64_t w = 0;
+    size_t i;
+    if (n != 0 && p == NULL) {
+        return HASHBUF_ERR_BAD_ARGUMENT;
+    }
+    if (n > width) {
+        return HASHBUF_ERR_BAD_SIZE;
+    }
+    for (i = 0; i < n; i++) {
+        w |= (uint64_t)p[i] << (8 * i);
+    }
+    if (is_signed && n != 0 && n < 8 && (p[n - 1] & 0x80) != 0) {
+        w |= ~(uint64_t)0 << (8 * n);
+    }
+    *out = w;
+    return HASHBUF_OK;
+}
+
 #define HB_COMPACT_LOAD_U(bits)                                                \
-    HB_INLINE hashbuf_status hb_compact_u##bits(const uint8_t *p, size_t n,   \
-                                                uint##bits##_t *out) {         \
-        uint##bits##_t v = 0;                                                  \
-        if (out == NULL || (n != 0 && p == NULL)) {                            \
+    static inline hashbuf_status hb_compact_u##bits(                           \
+        const uint8_t *p, size_t n, uint##bits##_t *out) {                     \
+        uint64_t w;                                                            \
+        hashbuf_status st;                                                     \
+        if (out == NULL) {                                                     \
             return HASHBUF_ERR_BAD_ARGUMENT;                                   \
         }                                                                      \
-        if (n > sizeof v) {                                                    \
-            return HASHBUF_ERR_BAD_SIZE;                                       \
+        st = hb_compact_load(p, n, bits / 8, false, &w);                       \
+        if (st == HASHBUF_OK) {                                                \
+            *out = (uint##bits##_t)w;                                          \
         }                                                                      \
-        if (n != 0) {                                                          \
-            memcpy(&v, p, n);                                                  \
-        }                                                                      \
-        *out = v;                                                              \
-        return HASHBUF_OK;                                                     \
+        return st;                                                             \
     }
 
 #define HB_COMPACT_LOAD_I(bits)                                                \
-    HB_INLINE hashbuf_status hb_compact_i##bits(const uint8_t *p, size_t n,   \
-                                                int##bits##_t *out) {          \
-        int##bits##_t v = 0;                                                   \
-        if (out == NULL || (n != 0 && p == NULL)) {                            \
+    static inline hashbuf_status hb_compact_i##bits(                           \
+        const uint8_t *p, size_t n, int##bits##_t *out) {                      \
+        uint64_t w;                                                            \
+        uint##bits##_t u;                                                      \
+        hashbuf_status st;                                                     \
+        if (out == NULL) {                                                     \
             return HASHBUF_ERR_BAD_ARGUMENT;                                   \
         }                                                                      \
-        if (n > sizeof v) {                                                    \
-            return HASHBUF_ERR_BAD_SIZE;                                       \
+        st = hb_compact_load(p, n, bits / 8, true, &w);                        \
+        if (st == HASHBUF_OK) {                                                \
+            u = (uint##bits##_t)w;                                             \
+            memcpy(out, &u, sizeof u);                                         \
         }                                                                      \
-        if (n != 0 && (p[n - 1] & 0x80) != 0) {                                \
-            v = (int##bits##_t)-1;                                             \
-        }                                                                      \
-        if (n != 0) {                                                          \
-            memcpy(&v, p, n);                                                  \
-        }                                                                      \
-        *out = v;                                                              \
-        return HASHBUF_OK;                                                     \
+        return st;                                                             \
     }
 
 HB_COMPACT_LOAD_U(8)
@@ -340,13 +394,10 @@ HB_COMPACT_LOAD_I(64)
 #undef HB_COMPACT_LOAD_I
 
 #define HB_COMPACT_PUT_U(bits)                                                 \
-    HB_INLINE size_t hb_compact_put_u##bits(uint##bits##_t v,                  \
-                                            uint8_t out[bits / 8]) {           \
+    static inline size_t hb_compact_put_u##bits(uint##bits##_t v,              \
+                                                uint8_t out[bits / 8]) {       \
         uint64_t wide = v;                                                     \
         size_t n = 0;                                                          \
-        if (wide == 0) {                                                       \
-            return 0;                                                          \
-        }                                                                      \
         while (wide != 0) {                                                    \
             out[n++] = (uint8_t)wide;                                          \
             wide >>= 8;                                                        \
@@ -355,8 +406,8 @@ HB_COMPACT_LOAD_I(64)
     }
 
 #define HB_COMPACT_PUT_I(bits)                                                 \
-    HB_INLINE size_t hb_compact_put_i##bits(int##bits##_t value,               \
-                                            uint8_t out[bits / 8]) {           \
+    static inline size_t hb_compact_put_i##bits(int##bits##_t value,           \
+                                                uint8_t out[bits / 8]) {       \
         uint##bits##_t u;                                                      \
         size_t n;                                                              \
         size_t i;                                                              \
