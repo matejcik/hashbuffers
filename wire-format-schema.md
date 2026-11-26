@@ -248,6 +248,14 @@ struct Example {
 }
 ```
 
+Note the following edge case: codegen SHOULD reject a member whose encoding is
+statically known to be at most 36 bytes (i.e., implicitly inline), with an inner
+nesting depth of `NESTING_DEPTH_MAX` (i.e., required to outlink). Such schema is
+necessarily degenerate: 16 structs nested inside one another (32 bytes for one
+entry on each level), with at most 1 additional field at one of the levels (one
+2-byte entry), which is statically at most 2 bytes, and all the other levels
+empty.
+
 #### Struct IDs
 
 Structs can have an optional `struct_id` specified after the struct name. This
@@ -601,7 +609,9 @@ Proceed with outlinking as follows:
    Note that this step can outlink an entry of 36 bytes or less. A chain of
    minimum nested tables is 2 bytes per level (one entry, no padding), so a
    `TABLE` of depth `NESTING_DEPTH_MAX` can be as small as 32 bytes. This is the
-   only case where an entry of 36 bytes or less is outlinked.
+   only case where an entry of 36 bytes or less is outlinked. The member is
+   still outlinkable: its _actual_ encoding is small, but its type is not
+   statically known to be at most 36 bytes (see [Inlining](#inlining)).
 
 2. **Outlinkable entries.** An entry MAY be outlinked when (a) its byte size is
    greater than 36, and (b) schema does not mark it `inline`. Apart from the
