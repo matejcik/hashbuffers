@@ -52,7 +52,7 @@ Primitive integers and floats up to 64 bits are supported. The following table g
 ### Enums
 
 An enum is a value chosen from a fixed set of options. It is encoded as an
-unsigned integer of the declared size.
+unsigned integer of the declared size (one of `u8`, `u16`, `u32`, `u64`).
 
 ```kdl
 enum Color u8 {

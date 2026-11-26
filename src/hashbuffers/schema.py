@@ -24,6 +24,7 @@ from .data_model.array import (
     Utf8Type,
 )
 from .data_model.common import FetchFn, FieldType
+from .data_model.primitive import PrimitiveInt
 from .data_model.struct import LazyStructMapping, StructField, StructType
 
 # primitive type reexports
@@ -85,6 +86,11 @@ def _adapt(
 
 
 def EnumType(enum_cls: type[E], repr: FieldType[int] = U8) -> FieldType[E]:
+    # The schema spec requires an unsigned integer representation.
+    if not isinstance(repr, PrimitiveInt) or repr.signed:
+        raise TypeError(
+            f"Enum representation must be an unsigned integer type (U8..U64), got {repr!r}"
+        )
     return _adapt(repr, encode=lambda value: int(value), decode=enum_cls)
 
 

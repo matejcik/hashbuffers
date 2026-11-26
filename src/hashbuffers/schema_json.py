@@ -383,6 +383,8 @@ def load_schema(data: dict[str, t.Any]) -> LoadedSchema:
             raise ValueError(f"Unknown enum repr type: {repr_str!r}")
         if not isinstance(repr_type, PrimitiveInt):
             raise ValueError(f"Enum repr type must be an integer type: {repr_type!r}")
+        if repr_type.signed:
+            raise ValueError(f"Enum repr type must be unsigned: {repr_str!r}")
         enums[name] = JsonEnum(repr_type, members)
 
     # 2. Topological sort

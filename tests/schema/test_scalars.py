@@ -185,6 +185,11 @@ class TestEnumType:
         decoded = WithBigEnum.decode(*obj.encode())
         assert decoded.val is BigEnum.B
 
+    @pytest.mark.parametrize("repr_type", [I8, I16, I64, F32, Bool])
+    def test_rejects_non_unsigned_repr(self, repr_type: t.Any):
+        with pytest.raises(TypeError, match="unsigned integer"):
+            EnumType(Color, repr=repr_type)
+
     def test_null_enum(self):
         class WithEnum(HashBuffer):
             color: Color | None = Field(0, EnumType(Color), required=False)

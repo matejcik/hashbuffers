@@ -273,6 +273,18 @@ class TestLoadSchema:
         loaded = load_schema(data)
         assert "Status" in loaded.enums
 
+    def test_enum_signed_repr_rejected(self):
+        data = {
+            "version": 1,
+            "root": "Root",
+            "enums": {"Status": {"repr": "i8", "members": {"ON": 1, "OFF": 0}}},
+            "structs": {
+                "Root": {"fields": [{"index": 0, "name": "status", "type": "Status"}]}
+            },
+        }
+        with pytest.raises(ValueError, match="must be unsigned"):
+            load_schema(data)
+
     def test_arrays(self):
         data = {
             "version": 1,
