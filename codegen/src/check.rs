@@ -140,6 +140,12 @@ fn check_union(schema: &Schema, name: &str, def: &Union) -> Result<()> {
 }
 
 fn check_enum(name: &str, def: &Enum) -> Result<()> {
+    if def.repr.is_signed() {
+        return Err(Error::new(format!(
+            "enum `{name}` representation must be unsigned (u8, u16, u32, u64), got `{}`",
+            def.repr.name()
+        )));
+    }
     let mut names: BTreeSet<&str> = BTreeSet::new();
     let mut values: BTreeSet<i64> = BTreeSet::new();
     for member in &def.members {

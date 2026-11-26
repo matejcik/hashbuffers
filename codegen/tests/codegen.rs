@@ -45,7 +45,7 @@ fn vectors() {
         let from_json = parse_json(&json).unwrap_or_else(|err| panic!("{name}: JSON: {err}"));
         assert_eq!(schema, from_json, "{name}: KDL and JSON disagree");
 
-        for target in [Target::Json, Target::Rust, Target::Python] {
+        for target in [Target::Json, Target::Rust, Target::Python, Target::CSbr] {
             check_target(path, name, &schema, target, update);
         }
     }
@@ -193,4 +193,46 @@ fn parses_example_schema() {
     let kdl = parse_kdl(include_str!("../../example/schema.kdl")).expect("example kdl parses");
     let json = parse_json(include_str!("../../example/schema.json")).expect("example json parses");
     assert_eq!(kdl, json);
+}
+
+#[test]
+fn c_sbr_rejects_recursion() {
+    let schema = parse_kdl(
+        "hashbuffers-schema \"0.1\"\nstruct A { @0 b B }\nstruct B { @0 a A optional }",
+    )
+    .unwrap();
+    let err = emit(&schema, Target::CSbr).unwrap_err();
+    assert!(err.to_string().contains("recursive type"), "{err}");
+}
+
+#[test]
+fn c_sbr_rejects_maps() {
+    let schema = parse_kdl("hashbuffers-schema \"0.1\"\nstruct A { @0 m map<u8,u8> }").unwrap();
+    let err = emit(&schema, Target::CSbr).unwrap_err();
+    assert!(err.to_string().contains("maps"), "{err}");
+}
+
+#[test]
+fn c_sbr_prefix_and_keywords() {
+    let schema =
+        parse_kdl("hashbuffers-schema \"0.1\"\nstruct A { @0 int u8; @1 s string default=\"a\\\"b\" }")
+            .unwrap();
+    let code = hashbuffers_build::emit_c_sbr(&schema, "x_").unwrap();
+    assert!(code.contains("x_A_int_("), "{code}");
+    assert!(code.contains("x_A_open("), "{code}");
+    assert!(code.contains("\"a\\\"b\""), "{code}");
+}
+
+#[test]
+fn c_sbr_rejects_colliding_member() {
+    let schema = parse_kdl("hashbuffers-schema \"0.1\"\nstruct A { @0 open u8 }").unwrap();
+    let err = emit(&schema, Target::CSbr).unwrap_err();
+    assert!(err.to_string().contains("collides"), "{err}");
+}
+
+#[test]
+fn rejects_signed_enum() {
+    let err = parse_kdl("hashbuffers-schema \"0.1\"\nenum E i8 { @0 A }\nstruct S { @0 e E }")
+        .unwrap_err();
+    assert!(err.to_string().contains("must be unsigned"), "{err}");
 }

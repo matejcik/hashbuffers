@@ -1,18 +1,19 @@
 //! `hashbuffers-codegen`: emit code for a hashbuffers schema.
 //!
 //! ```text
-//! hashbuffers-codegen [--emit json,rust,python] [--out DIR] SCHEMA.kdl|SCHEMA.json
+//! hashbuffers-codegen [--emit json,rust,python,c-sbr] [--out DIR] [--prefix P] SCHEMA.kdl|SCHEMA.json
 //! ```
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use hashbuffers_build::{Error, Result, Target, emit, parse_file};
+use hashbuffers_build::{Error, Result, Target, emit, emit_c_sbr, parse_file};
 
 const USAGE: &str = "\
-usage: hashbuffers-codegen [--emit json,rust,python] [--out DIR] SCHEMA.kdl|SCHEMA.json
+usage: hashbuffers-codegen [--emit json,rust,python,c-sbr] [--out DIR] [--prefix P] SCHEMA.kdl|SCHEMA.json
 
-targets: json, rust, python (default: rust)";
+targets: json, rust, python, c-sbr (default: rust)
+--prefix P: name prefix for the c-sbr target, e.g. `ex_`";
 
 fn main() -> ExitCode {
     match run() {
@@ -27,6 +28,7 @@ fn main() -> ExitCode {
 fn run() -> Result<()> {
     let mut targets = Vec::new();
     let mut out_dir = PathBuf::from(".");
+    let mut prefix = String::new();
     let mut schema_path = None;
     let mut args = std::env::args().skip(1);
 
@@ -43,6 +45,11 @@ fn run() -> Result<()> {
                     .next()
                     .map(PathBuf::from)
                     .ok_or_else(|| Error::new("`--out` needs a directory"))?;
+            }
+            "--prefix" => {
+                prefix = args
+                    .next()
+                    .ok_or_else(|| Error::new("`--prefix` needs a value"))?;
             }
             "--help" | "-h" => {
                 println!("{USAGE}");
@@ -69,7 +76,11 @@ fn run() -> Result<()> {
         .and_then(|stem| stem.to_str())
         .unwrap_or("schema");
     for target in targets {
-        let code = emit(&schema, target)?;
+        let code = if target == Target::CSbr {
+            emit_c_sbr(&schema, &prefix)?
+        } else {
+            emit(&schema, target)?
+        };
         let out = out_dir.join(format!("{stem}.{}", target.extension()));
         std::fs::write(&out, code)?;
         println!("{}", out.display());

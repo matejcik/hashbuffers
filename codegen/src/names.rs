@@ -54,3 +54,18 @@ pub fn python_type(name: &str) -> String {
     }
     name.to_string()
 }
+
+const C_KEYWORDS: &[&str] = &[
+    "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else",
+    "enum", "extern", "float", "for", "goto", "if", "inline", "int", "long", "register",
+    "restrict", "return", "short", "signed", "sizeof", "static", "struct", "switch", "typedef",
+    "union", "unsigned", "void", "volatile", "while", "bool", "true", "false", "NULL",
+];
+
+/// A C identifier: keywords get a trailing underscore.
+pub fn c_ident(name: &str) -> String {
+    if C_KEYWORDS.contains(&name) {
+        return format!("{name}_");
+    }
+    name.to_string()
+}

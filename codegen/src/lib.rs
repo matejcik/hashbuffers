@@ -84,6 +84,11 @@ pub fn emit(schema: &Schema, target: Target) -> Result<String> {
     emit::emit(schema, target)
 }
 
+/// Emit the C single-block reader header with `prefix` on every public name.
+pub fn emit_c_sbr(schema: &Schema, prefix: &str) -> Result<String> {
+    emit::c::emit_with_prefix(schema, prefix)
+}
+
 /// Read a schema and write generated Rust to
 /// `$OUT_DIR/hashbuffers_schema.rs`. Intended for use from `build.rs`.
 ///

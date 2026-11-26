@@ -3,7 +3,8 @@
 Code generator for the [hashbuffers wire format](../wire-format-codec.md). It reads a
 schema in the KDL dialect defined by
 [wire-format-schema.md](../wire-format-schema.md) or the JSON IR that schema
-serializes to, and emits Rust accessor types, Python DSL classes, or the JSON IR.
+serializes to, and emits Rust accessor types, Python DSL classes, a C
+single-block-reader header, or the JSON IR.
 
 Generated code is deliberately dumb: it declares types and accessors and calls into
 the runtime, which owns all wire behaviour (compact integers, fitting, chunking,
@@ -40,7 +41,11 @@ gen/schema.rs
 gen/schema.py
 ```
 
-Targets: `json`, `rust`, `python` (default: `rust`).
+Targets: `json`, `rust`, `python`, `c-sbr` (default: `rust`).
+
+`c-sbr` emits one header for the single-block reader in [`../c`](../c/README.md).
+`--prefix P_` prefixes every public name. It rejects recursive types and maps,
+and the reader it targets rejects any link at runtime.
 
 ## The KDL dialect
 

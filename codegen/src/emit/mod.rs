@@ -1,5 +1,6 @@
 //! Output backends. Each one is a pure `IR -> text` function.
 
+pub mod c;
 pub mod json;
 pub mod python;
 pub mod rust;
@@ -13,6 +14,8 @@ pub enum Target {
     Json,
     Rust,
     Python,
+    /// C single-block reader: one self-contained header.
+    CSbr,
 }
 
 impl Target {
@@ -22,6 +25,7 @@ impl Target {
             "json" => Self::Json,
             "rust" | "rs" => Self::Rust,
             "python" | "py" => Self::Python,
+            "c-sbr" => Self::CSbr,
             _ => return None,
         })
     }
@@ -32,6 +36,7 @@ impl Target {
             Self::Json => "json",
             Self::Rust => "rust",
             Self::Python => "python",
+            Self::CSbr => "c-sbr",
         }
     }
 
@@ -41,6 +46,7 @@ impl Target {
             Self::Json => "json",
             Self::Rust => "rs",
             Self::Python => "py",
+            Self::CSbr => "h",
         }
     }
 }
@@ -51,5 +57,6 @@ pub fn emit(schema: &Schema, target: Target) -> Result<String> {
         Target::Json => json::emit(schema),
         Target::Rust => rust::emit(schema),
         Target::Python => python::emit(schema),
+        Target::CSbr => c::emit(schema),
     }
 }
