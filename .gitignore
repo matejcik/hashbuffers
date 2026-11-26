@@ -8,3 +8,14 @@ __pycache__
 /codegen/target
 /example/target
 /rust/target
+/rust/fuzz/target
+/rust/fuzz/artifacts
+/rust/fuzz/coverage
+/c/*.o
+/c/test_hashbuf
+/c/test_hashbuf_san
+/c/test_sbr
+/c/test_sbr_san
+/c/*.dSYM
+/fuzz-corpus/blocks/*.bin
+/fuzz-corpus/graphs/*.bin

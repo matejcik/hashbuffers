@@ -6,8 +6,8 @@ Quick-reference for navigating the project. Read this instead of exploring from 
 
 Hashbuffers is a content-addressed wire format: a value is split into blocks of at
 most 8 KiB linked by SHA-256 digests. This repo holds a Python implementation
-(codec, schema DSL, JSON schema, inspector/CLI), a C single-block codec, a Rust code
-generator, test vectors, and corpus statistics.
+(codec, schema DSL, JSON schema, inspector/CLI), a C single-block codec, a Rust
+`no_std` codec, a Rust code generator, test vectors, and corpus statistics.
 
 ## Wire format in brief
 
@@ -83,35 +83,58 @@ the tests by level; `tests/tools/test_inspector.py` smoke-checks the inspector o
 every block in every corpus. The only remaining `xfail` is the `inline` encode gap;
 see [KNOWN_ISSUES.md](../KNOWN_ISSUES.md) § 1.
 
-## C single-block codec (`c/`)
+## C single-block reader (`c/`)
 
-Reader and builder for one block, separate from the Python codec.
-`hashbuf_types.h` holds the little-endian and `may_alias` helpers, compact-integer
-memcpy, block overlay, per-array views, and the `hashbuf_array` union.
-`hashbuf_read.c` validates and opens one block or embedded array.
-`hashbuf_*_open` runs the spec checks; `hashbuf_*_open_trusted` checks only the
-bounds needed to touch those bytes and calls the host `hashbuf_panic` (noreturn)
-when a bound fails.
-`hashbuf_build.c` encodes a data, links, or table block. No block store, link
-following, or array splitting. `make test` builds and runs `test_hashbuf`;
-`make sanitize` runs it under ASan/UBSan.
+Reader and builder for one block, plus a schema layer. See `c/README.md`.
+Codec: `hashbuf_types.h` (little-endian byte-assembled `hb_rd_*` loads, entry and
+view structs, compact integers, status codes), `hashbuf_read.c` (`hashbuf_*_open`
+runs the spec checks; `hashbuf_table_span` is the raw entry lookup the schema layer reads through; `_open_trusted` checks only bounds and calls the host's
+`hashbuf_panic`), `hashbuf_build.c` (encodes a data, links, or table block).
+Unaligned format as in the spec: no padding, any non-zero stride, `DATA` is
+`0b011`. `make test` runs `test_hashbuf` at buffer offsets 0-3.
 
-## C unaligned experiment (`c-unaligned/`)
+Schema layer (SBR, single-block reader): `hashbuf_sbr.[ch]` walks `hb_sbr_type`
+descriptors, and `hb_sbr_open` validates the whole value (any `LINKS` entry is
+`HASHBUF_ERR_LINK_UNSUPPORTED`); accessors are infallible afterwards. Lists
+(including nested lists) use one `hb_sbr_list` view over flat `DATA` or a
+`TABLE`. Enums are unsigned only (spec). `test_sbr.c` tests against `test_sbr_schema.h`, which is generated from
+`test_sbr.kdl` (`make regen`). `make arm` cross-compiles for Cortex-M33.
 
-Port of `c/` to the **unaligned** wire format, written before the spec adopted it.
-Entry offsets are plain start offsets, there is no padding, and any non-zero stride
-is legal, all as in the spec. Not yet updated: it still tags `DATA` as `0b100`
-(the spec uses `0b011`). The deltas are in `c-unaligned/README.md`. The API mirrors `c/`, but blocks, tables, and links are
-views read through byte-assembled `hb_rd_*` loads: no overlays or `may_alias`,
-and no host byte-order requirement. `hashbuf_data_open` drops the `type` argument
-and the data builder drops `align`. Tests run at buffer offsets 0–3.
-`make arm` cross-compiles the reader for Cortex-M33.
+## Rust codec (`rust/hashbuffers/`)
+
+`no_std`, allocation-free, `#![forbid(unsafe_code)]`, built on `zerocopy`. The
+crate re-exports `pub mod codec`. Implementation lives under `src/codec/`, and
+the public items are re-exported from `codec` itself.
+
+- `common.rs` — limits, `Error`, `EntryType`/`Entry`, `BlockHeader`. Wire
+  structs are `repr(C, packed)` and derive zerocopy's `Unaligned`.
+- `data.rs` — `Data` and `encode_data_block`.
+- `table.rs` — `Slot`, `Table`, `TableIter`, `TableElement`, and the table
+  encoders. Entry spans are packed with no padding; nested heights are derived
+  from the payloads.
+- `links.rs` — `Digest`, `Link`, `Links`, and the link encoders.
+- `mod.rs` — `Array` and `Block`. `Block::parse` runs the schema-less checks,
+  including recursive tables and embedded links. `Block::encode_into` copies a
+  parsed block into a caller buffer.
+
+Focused tests are `mod tests` inside each of those files. `tests/vectors.rs`
+has 5 integration tests, including exact re-encoding of every positive root
+block. `cargo check --target thumbv7em-none-eabihf` verifies the no_std build.
+
+## Rust fuzzing (`rust/fuzz/`, `fuzz-corpus/`)
+
+Two libFuzzer targets: `block` (raw block bytes) and `graph` (length-prefixed
+block stores plus link traversal). The language-neutral corpus is generated
+from `vectors_json/` by `scripts/gen_fuzz_corpus.py` into `fuzz-corpus/blocks/`
+and `fuzz-corpus/graphs/`; `rust/fuzz/corpus/{block,graph}` are symlinks to it,
+so the C implementation can consume the same seeds. See
+`rust/fuzz/README.md` for formats and commands.
 
 ## Rust codegen (`codegen/`)
 
 `hashbuffers-build` reads a KDL schema (per [wire-format-schema.md](../wire-format-schema.md))
 or its JSON IR, runs the spec's static checks, and emits Rust accessor types, Python
-DSL classes, or the JSON IR. Generated code is dumb: it declares types and accessors
+DSL classes, a C single-block-reader header (`c-sbr`), or the JSON IR. Generated code is dumb: it declares types and accessors
 and calls into the runtime, which owns all wire behaviour.
 
 - `src/lib.rs` — public API: `parse_kdl`, `parse_kdl_syntax`, `parse_json`,
@@ -121,7 +144,7 @@ and calls into the runtime, which owns all wire behaviour.
 - `src/kdl.rs` — KDL front end: parse, expand aliases
 - `src/check.rs` — static checks: indices, reserved, defaults, ids, size, depth
 - `src/layout.rs` — fixed size, alignment, `DATA` element, nesting depth
-- `src/emit/{json,rust,python}.rs` — backends; `src/emit/mod.rs` — `Target`
+- `src/emit/{json,rust,python,c}.rs` — backends (`c.rs` is `c-sbr`: interned `hb_sbr_type` descriptors plus inline accessors; rejects recursion and maps; `--prefix`); `src/emit/mod.rs` — `Target`
 - `src/names.rs` — reserved words and identifier handling per target
 - `src/error.rs` — `Error`/`Result`
 - `src/bin/hashbuffers-codegen.rs` — `hashbuffers-codegen` CLI
