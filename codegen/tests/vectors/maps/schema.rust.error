@@ -1,1 +1,1 @@
-Rust backend: maps are not supported by the runtime yet
+rust backend does not support maps yet (in `Maps.by_name`)

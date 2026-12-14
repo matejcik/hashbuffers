@@ -23,7 +23,7 @@ const LINKS_LEAF_TYPE_SHIFT: u32 = 13;
 pub type Digest = [u8; 32];
 
 /// Wire image of one link. Packed and unaligned by construction.
-#[derive(Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned, PartialEq, Eq)]
+#[derive(Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned, PartialEq, Eq)]
 #[repr(C, packed)]
 pub struct Link {
     digest: Digest,
@@ -51,11 +51,32 @@ impl Link {
     pub const fn limit(&self) -> u32 {
         self.limit.get()
     }
+
+    /// Returns true when `block` is the block this link names.
+    ///
+    /// This hashes `block` with SHA-256 and compares it with
+    /// [`digest`](Self::digest). Fetching is the caller's job, so a reader can
+    /// verify a block it obtained by any means, or verify a digest before
+    /// trusting a cache entry.
+    pub fn verify(&self, block: &[u8]) -> bool {
+        self.digest() == digest_of(block)
+    }
+}
+
+/// Returns the SHA-256 digest of `block`.
+///
+/// A block's identity is its digest: the byte string a link stores to name it.
+pub fn digest_of(block: &[u8]) -> Digest {
+    use sha2::Digest as _;
+
+    let mut digest = [0u8; 32];
+    digest.copy_from_slice(&sha2::Sha256::digest(block));
+    digest
 }
 
 impl fmt::Debug for Link {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Link {{ digest: ");
+        write!(f, "Link {{ digest: ")?;
         for byte in self.digest() {
             write!(f, "{byte:02x}")?;
         }
@@ -310,8 +331,7 @@ impl ArrayToBytes for Links<'_> {
 
     fn build_metadata(&self) -> Result<u16, AuxValueMissing> {
         let leaf_type = self.leaf_type.ok_or(AuxValueMissing)?;
-        Ok(((leaf_type.raw() as u16) << LINKS_LEAF_TYPE_SHIFT)
-            | ((self.descent_depth as u16) << LINKS_DESCENT_DEPTH_SHIFT))
+        Ok(LinksMetadata::new(leaf_type, self.descent_depth).into_raw())
     }
 
     fn byte_size(&self) -> usize {
@@ -323,13 +343,17 @@ fn validate_limits(links: &[Link]) -> Result<(), ConstructionError> {
     if links.iter().any(|link| link.limit() == 0) {
         return Err(ConstructionError::invalid("link limit is zero"));
     }
-    links
-        .iter()
-        .map(|link| link.limit())
-        .is_sorted_by(|a, b| a < b)
-        .ok_or(ConstructionError::invalid(
-            "link limits not strictly increasing",
-        ))
+    let mut previous = 0;
+    for link in links {
+        let limit = link.limit();
+        if limit <= previous {
+            return Err(ConstructionError::invalid(
+                "link limits not strictly increasing",
+            ));
+        }
+        previous = limit;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -370,6 +394,25 @@ mod tests {
     ) -> Result<usize, EncodeError> {
         let links = Links::new(links, leaf_type, descent)?;
         encode_block(&links, out)
+    }
+
+    #[test]
+    fn digests_verify_links() {
+        // SHA-256 of the empty input, from FIPS 180-4 examples.
+        let empty = digest_of(&[]);
+        assert_eq!(
+            empty,
+            [
+                0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f,
+                0xb9, 0x24, 0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b,
+                0x78, 0x52, 0xb8, 0x55,
+            ]
+        );
+        let link = Link::new(empty, 1);
+        assert!(link.verify(&[]));
+        assert!(!link.verify(&[0]));
+        assert_ne!(digest_of(&[1]), digest_of(&[2]));
+        assert_eq!(link.limit(), 1);
     }
 
     #[test]

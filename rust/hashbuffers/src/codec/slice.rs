@@ -78,8 +78,8 @@ impl<'a> core::ops::Deref for SizeMaxSlice<'a> {
     }
 }
 
-impl<'a> Into<&'a [u8]> for SizeMaxSlice<'a> {
-    fn into(self) -> &'a [u8] {
-        self.as_slice()
+impl<'a> From<SizeMaxSlice<'a>> for &'a [u8] {
+    fn from(slice: SizeMaxSlice<'a>) -> Self {
+        slice.as_slice()
     }
 }

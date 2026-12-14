@@ -108,9 +108,7 @@ impl From<u16> for StructId {
 
 impl From<Option<u16>> for StructId {
     fn from(value: Option<u16>) -> Self {
-        value
-            .map(|id| StructId::from(id))
-            .unwrap_or(StructId::Unspecified)
+        value.map(StructId::from).unwrap_or(StructId::Unspecified)
     }
 }
 
@@ -124,6 +122,19 @@ pub struct Table<'a> {
 }
 
 impl<'a> Table<'a> {
+    /// Returns an empty table.
+    ///
+    /// This is the encoding of a struct whose members are all absent, and the
+    /// value a `default=empty` list returns when it is absent from the block.
+    pub const fn empty() -> Self {
+        Self {
+            bytes: SizeMaxSlice::empty(),
+            entries: &[],
+            nesting_depth: NESTING_DEPTH_MAX,
+            struct_id: StructId::Unspecified,
+        }
+    }
+
     /// Validates and wraps a `TABLE` payload.
     ///
     /// `nesting_depth` is the remaining nesting budget. A block starts at
@@ -172,7 +183,7 @@ impl<'a> Table<'a> {
             return Err(DecodeError::invalid("heap_start is odd"));
         }
 
-        let entries = <[Entry]>::ref_from_bytes(&bytes.subslice(0..heap_start).unwrap().as_slice())
+        let entries = <[Entry]>::ref_from_bytes(bytes.subslice(0..heap_start).unwrap().as_slice())
             .map_err(|_| DecodeError::invalid("heap_start is odd"))?;
 
         // Pass 1: validate entry types and the offset sequence.
@@ -319,7 +330,7 @@ impl<'a> ArrayFromBytes<'a> for Table<'a> {
         metadata: Option<u16>,
         nesting_depth: u8,
     ) -> Result<Self, DecodeError> {
-        Table::parse(bytes, nesting_depth, metadata.into())
+        Table::parse(bytes, nesting_depth, metadata)
     }
 
     fn from_trusted(bytes: SizeMaxSlice<'a>, metadata: Option<u16>, nesting_depth: u8) -> Self {
@@ -336,7 +347,7 @@ impl<'a> ArrayFromBytes<'a> for Table<'a> {
         let heap_start = first_entry.value() as usize;
 
         let entries =
-            <[Entry]>::ref_from_bytes(&bytes.subslice(0..heap_start).unwrap().as_slice()).unwrap();
+            <[Entry]>::ref_from_bytes(bytes.subslice(0..heap_start).unwrap().as_slice()).unwrap();
         Self {
             bytes,
             entries,
@@ -344,6 +355,43 @@ impl<'a> ArrayFromBytes<'a> for Table<'a> {
             struct_id: metadata.into(),
         }
     }
+}
+
+/// Writes one entry of a `TABLE` payload and its span, returning the next heap
+/// offset.
+///
+/// `None` writes a `NULL` entry, whose span is empty: its offset stays the
+/// start of the next entry's data, which is the current heap offset.
+///
+/// # Errors
+///
+/// Returns an error when the offset does not fit an entry, when the item cannot
+/// be encoded, or when `payload` is too small.
+pub fn write_table_entry(
+    payload: &mut [u8],
+    index: usize,
+    heap_offset: usize,
+    item: Option<&dyn ArrayToBytes>,
+) -> Result<usize, EncodeError> {
+    let entry = Entry::new(
+        item.map_or(EntryType::NULL, |item| item.entry_type()),
+        heap_offset as u16,
+    )?;
+    let Some(entry_slot) = payload.get_mut(2 * index..2 * index + 2) else {
+        return Err(EncodeError::BufferTooSmall);
+    };
+    entry_slot.copy_from_slice(&entry.to_bytes());
+
+    let Some(item) = item else {
+        // A `NULL` entry's span is empty: it starts where the next one does.
+        return Ok(heap_offset);
+    };
+    let size = item.byte_size();
+    let Some(span) = payload.get_mut(heap_offset..heap_offset + size) else {
+        return Err(EncodeError::BufferTooSmall);
+    };
+    let written = item.encode_into(span)?;
+    Ok(heap_offset + written)
 }
 
 /// Encoder for a `TABLE` array.
@@ -392,19 +440,7 @@ impl ArrayToBytes for TableEncoder<'_> {
     fn encode_into(&self, out: &mut [u8]) -> Result<usize, EncodeError> {
         let mut heap_offset = 2 * self.items.len();
         for (index, item) in self.items.iter().enumerate() {
-            if let Some(item) = item {
-                // write the entry
-                let entry = Entry::new(item.entry_type(), heap_offset as u16)?;
-                out[index * 2..index * 2 + 2].copy_from_slice(&entry.to_bytes());
-                // write the item
-                let subslice = &mut out[heap_offset..heap_offset + item.byte_size()];
-                item.encode_into(subslice)?;
-                heap_offset += item.byte_size();
-            } else {
-                // write a NULL entry
-                let entry = Entry::new(EntryType::NULL, heap_offset as u16)?;
-                out[index * 2..index * 2 + 2].copy_from_slice(&entry.to_bytes());
-            }
+            heap_offset = write_table_entry(out, index, heap_offset, *item)?;
         }
         Ok(heap_offset)
     }
@@ -799,6 +835,17 @@ mod tests {
             .unwrap_err(),
             DecodeError::limit_exceeded("nesting depth exceeded")
         );
+    }
+
+    #[test]
+    fn empty_table_is_a_valid_view() {
+        let table = Table::empty();
+        assert_eq!(table.len(), 0);
+        assert!(table.is_empty());
+        assert_eq!(table.height(), 0);
+        assert_eq!(table.struct_id(), StructId::Unspecified);
+        assert!(table.bytes().is_empty());
+        assert_eq!(table.entry(0), None);
     }
 
     #[test]

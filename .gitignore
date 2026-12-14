@@ -19,3 +19,4 @@ __pycache__
 /c/*.dSYM
 /fuzz-corpus/blocks/*.bin
 /fuzz-corpus/graphs/*.bin
+/rust/schema-tests/target

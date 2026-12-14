@@ -568,6 +568,25 @@ def hand_positive(
     }
 
 
+def noncanonical_positive(
+    name: str,
+    description: str,
+    schema: dict[str, t.Any],
+    message: dict[str, t.Any],
+    blocks: list[bytes],
+) -> dict[str, t.Any]:
+    """A valid encoding that a conformant encoder would not produce.
+
+    These live in `noncanonical-schema.json` rather than `positive-schema.json`:
+    readers must accept them, but a writer emits the canonical form, so their
+    bytes cannot be reproduced by re-encoding the message. The marker is stripped
+    before the JSON is written.
+    """
+    vector = hand_positive(name, description, schema, message, blocks)
+    vector["_noncanonical"] = True
+    return vector
+
+
 def codec_positive(
     name: str,
     description: str,
@@ -1121,7 +1140,7 @@ def gen_positive() -> list[dict[str, t.Any]]:
     # Schema knows one u8. The table has a second DATA member, which must be ignored.
     extra = table_with_bodies([(DATA, b"\x01"), (DATA, b"\x02")])
     vectors.append(
-        hand_positive(
+        noncanonical_positive(
             "extra_ignored_field",
             "The schema lists one u8, and the table has two DATA entries. Readers "
             "must accept a table longer than the schema and ignore the extra member. "
@@ -1136,7 +1155,7 @@ def gen_positive() -> list[dict[str, t.Any]]:
     # should have emitted an empty table. Element count is 4.
     nulls = b"".join(entry(NULL, 8) for _ in range(4))
     vectors.append(
-        hand_positive(
+        noncanonical_positive(
             "explicit_null_entries",
             "Four optional u8 fields, all absent, spelled as NULL entries whose "
             "offsets are equal. Each span is empty. Element count is 4, NULLs "
@@ -2303,7 +2322,17 @@ def main() -> None:
 
     pos = gen_positive()
     pos_codec = [v for v in pos if v["level"] == "codec"]
-    pos_schema = [v for v in pos if v["level"] == "schema"]
+
+    def strip_marker(vector: dict[str, t.Any]) -> dict[str, t.Any]:
+        return {key: value for key, value in vector.items() if key != "_noncanonical"}
+
+    pos_schema_all = [v for v in pos if v["level"] == "schema"]
+    pos_schema = [
+        strip_marker(v) for v in pos_schema_all if not v.get("_noncanonical")
+    ]
+    noncanonical_schema = [
+        strip_marker(v) for v in pos_schema_all if v.get("_noncanonical")
+    ]
     neg_codec = gen_negative()
     neg_schema = gen_negative_schema()
     bombs = gen_link_dag_bombs()
@@ -2311,6 +2340,7 @@ def main() -> None:
     outputs = {
         "positive-codec.json": pos_codec,
         "positive-schema.json": pos_schema,
+        "noncanonical-schema.json": noncanonical_schema,
         "negative-codec.json": neg_codec,
         "negative-schema.json": neg_schema,
         "bombs.json": bombs,
@@ -2325,6 +2355,10 @@ def main() -> None:
 
     print(f"Generated {len(pos_codec)} codec positives -> positive-codec.json")
     print(f"Generated {len(pos_schema)} schema positives -> positive-schema.json")
+    print(
+        f"Generated {len(noncanonical_schema)} non-canonical schema positives "
+        "-> noncanonical-schema.json"
+    )
     print(f"Generated {len(neg_codec)} codec negatives -> negative-codec.json")
     print(f"Generated {len(neg_schema)} schema negatives -> negative-schema.json")
     print(f"Generated {len(bombs)} link-DAG bombs -> bombs.json")

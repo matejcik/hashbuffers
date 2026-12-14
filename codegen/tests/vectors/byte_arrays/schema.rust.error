@@ -1,1 +1,1 @@
-Rust backend: multi-dimensional lists are not supported by the runtime
+rust backend does not support multi-dimensional lists yet (in `ByteArrays.nested`)

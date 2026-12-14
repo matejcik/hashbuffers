@@ -172,28 +172,100 @@ A `type` is either a bare string or an object with a `kind`:
 | `src/ir.rs` | The resolved AST every backend consumes |
 | `src/kdl.rs` | KDL dialect front end: parse, expand aliases |
 | `src/check.rs` | Static checks the spec requires (indices, reserved, defaults, ids, size, depth) |
-| `src/layout.rs` | Static layout facts: fixed size, alignment, `DATA` element, nesting depth |
+| `src/layout.rs` | Static layout facts: fixed size, alignment, `DATA` element, nesting depth, and the two inlining policies (`must_embed` for C, `is_outlinkable` for Rust) |
 | `src/emit/json.rs` | `to_wire` + `serde_json` |
-| `src/emit/rust.rs` | Resolved IR -> Rust accessor types over the `hashbuffers` runtime |
+| `src/emit/rust.rs` | Resolved IR -> Rust read views and value types over the `hashbuffers` runtime |
 | `src/emit/python.rs` | Resolved IR -> `hashbuffers.schema` DSL classes |
 | `src/names.rs` | Reserved words and identifier handling per target |
 | `src/bin/hashbuffers-codegen.rs` | The `hashbuffers-codegen` CLI |
 
 ## Backend coverage
 
-| Construct | Rust | Python |
-|---|---|---|
-| Primitives, `bool`, strings | yes | yes |
-| Enums (open and sealed) | yes | yes |
-| Lists (fixed, variable, maximum) | yes | yes |
-| Structs, `struct_id`, `reserved` | yes | yes |
-| `optional`, `inline` | yes | yes |
-| `default` values | ignored (runtime fills) | `default=` |
-| Tagged unions | yes | no (DSL has no unions yet) |
-| Maps | no (runtime has none yet) | no (DSL has none yet) |
-| 64-bit list elements | no (runtime has no wrapper yet) | yes (`Array(U64)`) |
+| Construct | Rust (read) | Rust (write) | Python |
+|---|---|---|---|
+| Primitives, `bool`, strings | yes | yes | yes |
+| Enums, sealed and `open` | yes (`E`, `Open<E>`) | yes | yes |
+| Lists: `<N>`, `<..>`, `<..N>` | yes | yes | `<..N>` unsupported |
+| Lists of strings | yes | yes | yes |
+| Lists of structs | yes | yes | yes |
+| Structs, `struct_id`, `reserved` | yes | yes | yes |
+| `optional`, `inline` | yes | `inline` is irrelevant | yes |
+| `default` values | yes | omitted when equal | `default=` |
+| `f64`/`f32` | no | no | yes |
+| Tagged unions | no | no | no (DSL has no unions yet) |
+| Maps | no | no | no (DSL has no maps yet) |
+| Multi-dimensional lists | no (except a list of strings) | no (except a list of strings) | yes |
+| Recursive structs | no (rejected) | no (rejected) | yes |
 
-Unsupported constructs are a hard error, never silently wrong code.
+Unsupported constructs are a hard error naming the member, never silently wrong
+code.
+
+### The Rust backend
+
+Generated code is a typed view over the `hashbuffers::schema` layer. For
+`struct Foo @7 { @0 number u8 }` it emits:
+
+* `Foo<'a>`, a `Table` wrapper with `open` (validate), `decode` (parse a block,
+  then validate), `table`, and one getter per member;
+* `impl schema::SchemaType for Foo<'static>` with `View<'a> = Foo<'a>`, so the
+  type can appear inside `Resolvable`, lists, and links;
+* `FooEnc<'a>`, a plain value struct for writing, with `ArrayToBytes` (the
+  `TABLE` wire form) and `schema::Encode` (nesting depth) implementations.
+
+Validation runs once, in `open`. It checks every member the spec requires —
+required members present, array types, strides, element counts and ranges,
+`bool`/enum values, UTF-8, `struct_id` — recursively through embedded members and
+list elements. After `open` succeeds every getter is infallible, so it reuses the
+same helper as `open` and unwraps the result. Links are *not* followed during
+validation: the spec treats that as a separate step, and the runtime has no block
+store.
+
+A member that the schema may outlink decodes to `schema::Resolvable`:
+
+```rust
+match foo.member() {
+    Resolvable::Ready(value) => { /* embedded in this block */ }
+    Resolvable::Link(outlink) => {
+        let block = fetch(outlink.digest());        // the caller's job
+        let value = outlink.resolve(&block)?;       // digest, type, count, schema
+    }
+    Resolvable::Tree(links) => { /* link trees: not resolvable yet */ }
+}
+```
+
+`Outlink` copies the 36-byte link, so the parent buffer can be dropped (or reused
+for the fetched block) before resolving.
+
+Whether a member is outlinkable follows the spec's *Inlining* rule
+(`layout::is_outlinkable`), which differs from the C backend's
+`layout::must_embed`:
+
+* `inline` members are never outlinked;
+* integers, enums, and `bool` are always embedded;
+* a list or string whose maximum encoded size is known and at most 36 bytes is
+  always embedded;
+* a struct member, or a list of structs, is always outlinkable.
+
+The two policies coexist because the C single-block reader cannot follow links
+at all: it needs everything whose size is unknown to stay embedded, while the
+Rust backend lets those outlink. Removing `inline` therefore changes a Rust
+getter's type from a value to `Resolvable`, which is intended: the compiler finds
+the call sites.
+
+Encoding never outlinks: one value is one block, and a value that does not fit
+fails with an error. That is why `FooEnc::encode` has no fitting step and why
+`FooEnc` is a plain struct rather than a builder. `Encode::nesting_depth` reports
+the `TABLE` height the block will have, counting every table-valued member
+(string lists included), so a value too deep to read back is refused before it is
+written.
+
+Compact integers are the shortest little-endian run that decodes back to the same
+bits, matching the Python writer byte for byte: `u16` 255 is `[0xff]`, `i16` -1 is
+`[0xff]`, and `i16` 255 is `[0xff, 0x00]` because the bare byte would read as -1.
+An unsigned reader zero-fills and a signed one sign-fills, so the same byte is
+255 for `u16` and -1 for `i16`. The runtime's encode tests assert whole blocks
+byte-for-byte against the Python implementation, and read the same Python block
+back as each signedness.
 
 The Python backend emits `T` annotations, with `| None` only for members that
 may be absent (no default), and `default=` for defaulted members. It imports
@@ -214,3 +286,23 @@ goldens with `UPDATE_VECTORS=1 cargo test`.
 
 The same file also covers the parse rejection cases, all 17 KDL blocks from
 `wire-format-schema.md`, and `example/schema.kdl` / `example/schema.json`.
+
+`../rust/schema-tests` compiles the generated Rust for every golden vector, so a
+vector whose output stops compiling fails that crate's build. It also compiles
+every in-scope schema from `../vectors_json/`. For the canonical corpus it
+asserts, per vector, that the generated code opens the block, that
+`nesting_depth` matches the block's actual table height, and that re-encoding
+reproduces the bytes exactly; the three vectors that need outlinks or link trees
+are listed explicitly in `tests/encode.rs` and pinned by a test. Vectors whose
+blocks a conformant encoder would not produce live in a separate corpus,
+`noncanonical-schema.json`, and are decoded but not re-encoded. Its
+`tests/codegen.rs` asserts that every out-of-scope feature is a hard error naming
+itself.
+
+That crate is a workspace member but not a default member, because it depends on
+this one (edition 2024) and compiling every vector schema is slow.
+
+Getter coverage lives there rather than in a golden vector: `build.rs` holds a
+getter-shape schema inline, generates it, compiles it, and `tests/codegen.rs`
+asserts each emitted signature plus the defaults the backend refuses (a string
+default outside its range) and the ones it maps to enum members.

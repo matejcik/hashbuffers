@@ -74,14 +74,18 @@ Run `uv run pytest tests/ -v`; per-module coverage mapping is in [CLAUDE.md](../
 - Top level: `test_util.py`, `test_vectors_codec.py`, `test_vectors_schema.py`,
   `vector_helpers.py`.
 
-**Vectors (`vectors_json/`).** `generate_vectors.py` writes five corpora:
+**Vectors (`vectors_json/`).** `generate_vectors.py` writes six corpora:
 `positive-codec.json` (20 hand-built codec vectors), `positive-schema.json`
-(34 schema vectors), `negative-codec.json` (46 codec/graph negatives),
-`negative-schema.json` (9 schema-level negatives), and `bombs.json` (6 link-DAG
-bombs). `tests/test_vectors_codec.py` and `tests/test_vectors_schema.py` split
-the tests by level; `tests/tools/test_inspector.py` smoke-checks the inspector on
-every block in every corpus. The only remaining `xfail` is the `inline` encode gap;
-see [KNOWN_ISSUES.md](../KNOWN_ISSUES.md) § 1.
+(32 canonical schema vectors), `noncanonical-schema.json` (2 valid schema
+vectors whose blocks a conformant encoder would not produce: explicit `NULL`
+entries and an undeclared member — decode-only), `negative-codec.json` (46
+codec/graph negatives), `negative-schema.json` (9 schema-level negatives), and
+`bombs.json` (6 link-DAG bombs). `tests/test_vectors_codec.py` and
+`tests/test_vectors_schema.py` split the tests by level; the schema test decodes
+both positive corpora and only compares re-encoding for the canonical one.
+`tests/tools/test_inspector.py` smoke-checks the inspector on every block in
+every corpus. The only remaining `xfail` is the `inline` encode gap; see
+[KNOWN_ISSUES.md](../KNOWN_ISSUES.md) § 1.
 
 ## C single-block reader (`c/`)
 
@@ -106,20 +110,52 @@ descriptors, and `hb_sbr_open` validates the whole value (any `LINKS` entry is
 crate re-exports `pub mod codec`. Implementation lives under `src/codec/`, and
 the public items are re-exported from `codec` itself.
 
-- `common.rs` — limits, `Error`, `EntryType`/`Entry`, `BlockHeader`. Wire
-  structs are `repr(C, packed)` and derive zerocopy's `Unaligned`.
-- `data.rs` — `Data` and `encode_data_block`.
-- `table.rs` — `Slot`, `Table`, `TableIter`, `TableElement`, and the table
-  encoders. Entry spans are packed with no padding; nested heights are derived
-  from the payloads.
-- `links.rs` — `Digest`, `Link`, `Links`, and the link encoders.
-- `mod.rs` — `Array` and `Block`. `Block::parse` runs the schema-less checks,
-  including recursive tables and embedded links. `Block::encode_into` copies a
-  parsed block into a caller buffer.
+- `constants.rs` — size, count, depth, and `struct_id` limits.
+- `entry.rs` — `EntryType` and the tagged 13-bit `Entry`. Wire structs are
+  `repr(C, packed)` and derive zerocopy's `Unaligned`.
+- `error.rs` — `DecodeError`, `ConstructionError`, `EncodeError`, `FollowError`,
+  each with a stable `as_str` sentence that matches the JSON vectors.
+- `slice.rs` — `SizeMaxSlice`, a payload slice no longer than `SIZE_MAX`.
+- `data.rs` — `Data`, its stride rules, and `Data::empty`.
+- `table.rs` — `Slot`, `Table`, `StructId`, and the table encoders. Entry spans
+  are packed with no padding; nested heights are derived from the payloads.
+- `links.rs` — `Digest`, `Link`, `Links`, `digest_of`, and the link encoders.
+- `block.rs` — `Block`/`BlockHeader`. `Block::parse` runs the schema-less
+  checks, including recursive tables and embedded links; `encode_block` writes
+  a header plus payload.
+- `mod.rs` — the `Array` enum and the `ArrayFromBytes`/`ArrayToBytes` traits.
 
 Focused tests are `mod tests` inside each of those files. `tests/vectors.rs`
 has 5 integration tests, including exact re-encoding of every positive root
-block. `cargo check --target thumbv7em-none-eabihf` verifies the no_std build.
+block. `cargo check --target thumbv7em-none-eabihf` verifies the no_std build,
+and `cargo +1.81 check` the MSRV.
+
+### Rust schema layer (`rust/hashbuffers/src/schema/`)
+
+Typed views on top of the schema-less codec, and the runtime half of generated
+code. `open` runs every check the schema requires for the values embedded in one
+block (array types, strides, counts and ranges, `bool`/enum values, UTF-8,
+`struct_id`), recursively, and never follows links. After `open` succeeds every
+getter is infallible.
+
+- `mod.rs` — module docs, re-exports, `OUTLINK_THRESHOLD`.
+- `error.rs` — `Error` and `ResolveError`, both `Copy` with `&'static str`
+  reasons; per-member errors carry the member index.
+- `range.rs` — `Range` (`min..=max`) and `UNBOUNDED`.
+- `scalar.rs` — `Scalar` (integers, `bool`, generated enums), `Open<E>` for open
+  enums, and the `ScalarOf`/`ScalarListOf` families.
+- `string.rs` — the `Utf8<MIN, MAX>` family and the string-list families.
+- `list.rs` — `ScalarList`, `StructList`, `StrList`, `StrListEmbedded`.
+- `resolve.rs` — `SchemaType` (family + `View<'a>` + `LEAF` + `RANGE`),
+  `Resolvable` (`Ready`/`Link`/`Tree`), and `Outlink::resolve`.
+- `member.rs` — the per-member helpers generated `open`/getters call.
+- `encode.rs` — `Encode`, `encode_root`, `CompactInt`, `ScalarListEnc`,
+  `BytesStr`-style encoders, `TableListEnc`, `encode_table`.
+- `fixtures.rs` (`#[cfg(test)]`) — hand-written versions of what codegen emits,
+  so the runtime is tested without the generator.
+
+There is no block store and no callback: a member that may be outlinked decodes
+to `Resolvable`, which the caller resolves against a block it fetched itself.
 
 ## Rust fuzzing (`rust/fuzz/`, `fuzz-corpus/`)
 
@@ -143,8 +179,10 @@ and calls into the runtime, which owns all wire behaviour.
 - `src/wire.rs` — compact JSON IR, `resolve`/`to_wire`
 - `src/kdl.rs` — KDL front end: parse, expand aliases
 - `src/check.rs` — static checks: indices, reserved, defaults, ids, size, depth
-- `src/layout.rs` — fixed size, alignment, `DATA` element, nesting depth
-- `src/emit/{json,rust,python,c}.rs` — backends (`c.rs` is `c-sbr`: interned `hb_sbr_type` descriptors plus inline accessors; rejects recursion and maps; `--prefix`); `src/emit/mod.rs` — `Target`
+- `src/layout.rs` — fixed size, alignment, `DATA` element, nesting depth, and
+  the two inlining policies: `must_embed` (C, cannot follow links) and
+  `is_outlinkable` (Rust, the spec's *Inlining* rule)
+- `src/emit/{json,rust,python,c}.rs` — backends (`c.rs` is `c-sbr`: interned `hb_sbr_type` descriptors plus inline accessors; rejects recursion and maps; `--prefix`); `src/emit/mod.rs` — `Target`. The Rust backend emits a read view (`Foo<'a>`, `open`/`decode`/getters, `SchemaType`) and a value type (`FooEnc<'a>`, `ArrayToBytes`/`Encode`); out-of-scope features (floats, unions, maps, multi-dimensional lists, recursive structs) are hard errors naming the member
 - `src/names.rs` — reserved words and identifier handling per target
 - `src/error.rs` — `Error`/`Result`
 - `src/bin/hashbuffers-codegen.rs` — `hashbuffers-codegen` CLI
@@ -152,10 +190,41 @@ and calls into the runtime, which owns all wire behaviour.
   example conformance
 - `README.md` — KDL dialect, JSON IR shape, backend coverage
 
-`example/` is the end-to-end demo: `build.rs` compiles `schema.kdl`;
-`src/main.rs` decodes the `nested_struct` vector. Its `hashbuffers` runtime
-dependency is currently commented out and the `../rust` symlink is absent, so the
-example does not build as checked in.
+`example/` is the end-to-end demo: `build.rs` compiles `schema.kdl`; `src/main.rs`
+encodes an `Inner` value as a block, builds a parent block by hand with one
+embedded member and one `LINKS` entry, then decodes it and resolves the outlink —
+including a tampered-bytes digest check. It depends on `../rust/hashbuffers` and
+runs with `cargo run`.
+
+## Rust conformance crate (`rust/schema-tests/`)
+
+Compiles real generated code against the runtime. A workspace member but not a
+default member (see `rust/Cargo.toml`): run it with
+`cargo test -p hashbuffers-schema-tests`. Because it depends on `codegen`, which
+needs edition 2024, a 1.81 toolchain cannot load the whole workspace; the
+runtime's own MSRV is checked by building `hashbuffers` on its own.
+
+`build.rs`:
+
+- includes every `codegen/tests/vectors/*/schema.rs` golden as a module, so a
+  golden that stops compiling fails the build;
+- compiles every schema in `vectors_json/positive-schema.json`,
+  `negative-schema.json` and `noncanonical-schema.json` that the Rust backend
+  supports, generating `open_root(vector, block)`, a `NONCANONICAL` name list
+  (decode-only vectors), and a reviewable `SKIPPED` list with one reason per
+  rejected vector (the corpora use the Python dialect, so `build.rs` normalizes
+  `str`/`bytes`, `version`, enum member maps, and the defaulted
+  `required`/`inline` flags).
+
+`tests/conformance.rs` opens every in-scope positive vector, opens the
+non-canonical corpus too (a reader must accept those blocks), rejects every
+negative one (including the two that only fail when a link is resolved), resolves
+single-link outlinks with digest checks, and pins the skip list.
+`tests/encode.rs` re-encodes every canonical in-scope vector, requires
+byte-identical output, and checks that `nesting_depth` equals the encoded block's
+table height; the three outlinked vectors are listed explicitly and pinned. `tests/codegen.rs` pins every emitted getter signature (from the inline
+getter-shape schema in `build.rs`), the defaults the backend must reject, and the
+out-of-scope features it refuses.
 
 ## Corpus stats (`scripts/`, `stats/`)
 

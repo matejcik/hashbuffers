@@ -36,6 +36,23 @@ impl<'a> Data<'a> {
         }
     }
 
+    /// Returns an empty `DATA` array with `stride`.
+    ///
+    /// This is the encoding of an empty list, which a `default=empty` member
+    /// returns when it is absent from the block.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `stride` is zero, which no array may have. Schema element
+    /// widths are at least one byte, so callers cannot trigger it.
+    pub const fn empty(stride: u16) -> Self {
+        assert!(stride != 0, "stride is zero");
+        Self {
+            bytes: SizeMaxSlice::empty(),
+            stride: Some(stride),
+        }
+    }
+
     /// Checks the stride rules for this array.
     ///
     /// A missing stride is accepted: an embedded `DATA` span does not carry
@@ -98,10 +115,7 @@ impl<'a> Data<'a> {
         if index >= self.len() {
             return None;
         }
-        let Some(stride) = self.stride else {
-            return None;
-        };
-        let stride = stride as usize;
+        let stride = usize::from(self.stride?);
         let start = index * stride;
         Some(&self.bytes.as_slice()[start..start + stride])
     }
@@ -225,6 +239,12 @@ mod tests {
         let direct = Data::new(SizeMaxSlice::new(&[1, 2, 3, 4]).unwrap(), 2).unwrap();
         assert_eq!(direct.len(), 2);
         assert_eq!(direct.get(1), Some(&[3, 4][..]));
+
+        let empty = Data::empty(3);
+        assert_eq!(empty.len(), 0);
+        assert!(empty.is_empty());
+        assert_eq!(empty.stride(), Some(3));
+        assert_eq!(empty.get(0), None);
     }
 
     #[test]

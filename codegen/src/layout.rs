@@ -4,6 +4,16 @@
 //! dumb: it declares types and accessors and calls the runtime, which owns all
 //! wire behaviour. The codegen only needs enough of the layout to reject invalid
 //! schemas and to pick the right accessor shape per type.
+//!
+//! Two inlining policies live here, because two backends need different answers:
+//!
+//! * [`must_embed`] is the C single-block reader's policy. That backend cannot
+//!   follow links at all, so anything whose fixed size is unknown must stay
+//!   embedded, and a schema it cannot embed is rejected by `check`.
+//! * [`is_outlinkable`] is the Rust backend's policy, from the spec's *Inlining*
+//!   rule: a member may be outlinked unless it is marked `inline` or its maximum
+//!   encoded size is statically known to be at most [`OUTLINK_THRESHOLD`] bytes.
+//!   Struct-typed members are always outlinkable.
 
 use crate::ir::{Field, Range, Schema, Type};
 
@@ -89,10 +99,51 @@ pub fn is_data_element(ty: &Type, schema: &Schema) -> bool {
 
 /// Whether a struct member must stay embedded in the struct's `TABLE`.
 ///
-/// `inline` members always do; members of 36 bytes or less are too small to
-/// outlink. Everything else can be outlinked.
+/// This is the C single-block reader's policy: `inline` members always stay
+/// embedded, and so does everything whose fixed size is known. The Rust backend
+/// uses [`is_outlinkable`] instead.
 pub fn must_embed(field: &Field, schema: &Schema) -> bool {
     field.inline || fixed_size(&field.ty, schema).is_some_and(|size| size <= OUTLINK_THRESHOLD)
+}
+
+/// The largest encoded size, in bytes, of a value of `ty`.
+///
+/// Returns `None` when the size is not statically bounded, which is the case for
+/// variable-size strings, variable-size lists, structs, unions, and maps. Unlike
+/// [`fixed_size`], a bounded maximum counts: `u16<..4>` is eight bytes.
+pub fn max_encoded_size(ty: &Type, schema: &Schema) -> Option<u64> {
+    match ty {
+        Type::Primitive(primitive) => Some(primitive.size()),
+        Type::Enum(name) => Some(schema.enums[name].repr.size()),
+        Type::Utf8(range) => range.max_count(),
+        Type::List { element, range } => {
+            let count = range.max_count()?;
+            count.checked_mul(max_encoded_size(element, schema)?)
+        }
+        Type::Struct(_) | Type::Union(_) | Type::Map { .. } => None,
+    }
+}
+
+/// Whether the Rust backend may outlink a struct member.
+///
+/// This is the spec's *Inlining* rule, which the work order spells out for the
+/// Rust backend:
+///
+/// * `inline` members always stay embedded;
+/// * integers, enums, and `bool` stay embedded, because their encoded size is
+///   known to be small;
+/// * a list or string stays embedded when its maximum encoded size is known and
+///   at most [`OUTLINK_THRESHOLD`] bytes;
+/// * a struct member, or a list of structs, is always outlinkable, because its
+///   encoded size is not statically bounded.
+///
+/// A member that is not outlinkable returns its view directly; an outlinkable
+/// one returns a `Resolvable`.
+pub fn is_outlinkable(field: &Field, schema: &Schema) -> bool {
+    if field.inline {
+        return false;
+    }
+    !max_encoded_size(&field.ty, schema).is_some_and(|size| size <= OUTLINK_THRESHOLD)
 }
 
 /// A lower bound on the encoded size of a struct member: its fixed size when it

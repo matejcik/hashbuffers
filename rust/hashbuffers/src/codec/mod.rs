@@ -42,7 +42,7 @@ pub use entry::{Entry, EntryType};
 pub use error::{AuxValueMissing, ConstructionError, DecodeError, EncodeError, FollowError};
 pub use links::{Link, Links};
 pub use slice::SizeMaxSlice;
-pub use table::{Slot, Table, TableEncoder};
+pub use table::{write_table_entry, Slot, StructId, Table, TableEncoder};
 
 /// Unaligned little-endian `u16`, as stored on the wire.
 pub type U16 = zerocopy::byteorder::U16<zerocopy::byteorder::LE>;

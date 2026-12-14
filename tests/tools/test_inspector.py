@@ -374,6 +374,7 @@ def test_inspect_every_vector_block_does_not_raise() -> None:
     for name, expect_valid in (
         ("positive-codec.json", True),
         ("positive-schema.json", True),
+        ("noncanonical-schema.json", True),
         ("bombs.json", True),
         ("negative-schema.json", True),
         ("negative-codec.json", False),

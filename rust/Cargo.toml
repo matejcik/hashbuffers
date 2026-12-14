@@ -1,7 +1,10 @@
 [workspace]
 resolver = "2"
-members = ["hashbuffers"]
+members = ["hashbuffers", "schema-tests"]
 exclude = ["fuzz"]
+# The conformance crate is a member but not a default member: it compiles every
+# vector schema and takes much longer than the runtime's own suite. Run it with
+# `cargo test -p hashbuffers-schema-tests`.
 default-members = ["hashbuffers"]
 
 [profile.release]

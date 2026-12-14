@@ -13,8 +13,11 @@
 //! supplied by the caller.
 //!
 //! See `wire-format-codec.md` in the repository root for the specification.
+//! See `wire-format-schema.md` for the schema language that
+//! [`schema`] implements on top of the codec.
 
 #![no_std]
 #![forbid(unsafe_code)]
 
 pub mod codec;
+pub mod schema;
